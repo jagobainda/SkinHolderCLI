@@ -32,11 +32,15 @@ connections opened at the start stayed in CLOSE-WAIT until the end.
   writes `progress.json` in the state directory, defined in
   [architecture](../architecture.md), with [atomic replacement](ADR-0009-settings.md)
   and [private permissions](ADR-0003-storage.md). Right after the session
-  check it takes `progress.lock` with a blocking lock and keeps it to the
-  end. It writes the file then and on every progress event, removes it when
-  a write fails, and removes it after the state and log writes, before
-  releasing both locks. Without `progress.lock` it publishes nothing. Write and removal failures are
-  ignored, because progress is advisory and must never fail a recording.
+  check it tries `progress.lock` once, without waiting, and keeps it to the
+  end, so a stalled reader can never delay a recording. It writes the file
+  then and on every progress event, removes it when a write fails, and removes it after the state and log writes, before
+  releasing both locks. Without `progress.lock`, which only happens when a
+  reader is removing a stale file at that moment, it publishes nothing.
+  The start and cutoff events use the existing sink, including `systemd-cat`
+  under a Linux TUI, which v1.0.0 already waits for under `run.lock` for
+  the attempt line ([ADR-0014](ADR-0014-integration-details.md)). Write and
+  removal failures are ignored, because progress is advisory and must never fail a recording.
   It holds counters, stage, owner, start time and the cutoff flag only, never
   URLs, item names, tokens or remote text.
 - **Reading progress.** `registro::running` returns None when the file is

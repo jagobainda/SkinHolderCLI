@@ -193,7 +193,7 @@ fn run(
     }
     let previous_success = last(paths)?.and_then(|outcome| outcome.last_saved_at);
     let now = Timestamp::now();
-    let progress_lock = config::progress_lock(paths).ok();
+    let progress_lock = config::try_progress_lock(paths).ok();
     let tracker = Tracker {
         paths,
         published: progress_lock.is_some(),
@@ -1067,7 +1067,7 @@ mod tests {
         drop(other_reader);
         write(&progress(3, 28));
 
-        let held = config::progress_lock(paths).unwrap();
+        let held = config::try_progress_lock(paths).unwrap();
         assert_eq!(
             running(paths),
             Some(Running {
@@ -1103,6 +1103,27 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_holding_the_progress_lock_never_delays_the_record() {
+        let profile = Profile::new();
+        let reader = config::try_shared_progress_lock(&profile.paths).unwrap();
+        let script = [Item::Priced];
+
+        let steam = steam_run(
+            &profile,
+            script.len(),
+            FAST,
+            &Stop::default(),
+            &|_| {},
+            scripted(&script),
+        );
+
+        assert_eq!(steam.report.outcome.error, None);
+        assert_ne!(steam.submitted, Value::Null);
+        assert!(!profile.paths.state.join(PROGRESS_FILE).exists());
+        drop(reader);
+    }
+
+    #[test]
     fn snapshot_shows_a_recording_while_its_renewal_holds_the_token_lock() {
         let profile = Profile::new();
         let paths = &profile.paths;
@@ -1118,7 +1139,7 @@ mod tests {
 
         assert_eq!(session(paths), Err(Error::Busy));
 
-        let writer = config::progress_lock(paths).unwrap();
+        let writer = config::try_progress_lock(paths).unwrap();
         config::atomic_write(
             &paths.state.join(PROGRESS_FILE),
             br#"{"owner":"service","stage":"session","done":0,"total":0,"started_at":"2026-12-21T09:00:00Z","steam_stopped":false}"#,
