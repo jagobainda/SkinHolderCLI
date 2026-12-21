@@ -171,11 +171,19 @@ fn sorted_hours(hours: &[u8]) -> Result<Vec<u8>, Error> {
     Ok(hours)
 }
 
+pub(crate) fn safe_char(ch: char) -> bool {
+    !ch.is_control()
+        && !matches!(
+            ch,
+            '\u{061C}'
+                | '\u{200E}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
 pub(crate) fn safe_text(text: &str) -> bool {
-    !text.chars().any(|ch| {
-        ch.is_control()
-            || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    })
+    text.chars().all(safe_char)
 }
 
 pub(crate) fn normalize_url(raw: &str) -> Result<String, Error> {

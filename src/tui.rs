@@ -4,7 +4,7 @@ use std::{
     ops::ControlFlow,
     panic, process,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard, PoisonError, TryLockError,
         mpsc::{self, Receiver, Sender},
     },
     thread::{self, JoinHandle},
@@ -23,7 +23,7 @@ use ratatui::{
 };
 
 use crate::{
-    api,
+    api::{self, clear_secret},
     config::{self, Error, HOURS, Paths, Session, Settings},
     palette::{self, ColorMode},
     registro::{self, Progress, Report, Stage},
@@ -38,6 +38,7 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 const MAX_URL_CHARS: usize = 2048;
 const MAX_USERNAME_CHARS: usize = 128;
 const MAX_PASSWORD_CHARS: usize = 256;
+const PASSWORD_CAPACITY: usize = MAX_PASSWORD_CHARS * char::MAX.len_utf8();
 
 enum Work {
     Snapshot,
@@ -95,14 +96,12 @@ impl TerminalGate {
         }
     }
 
-    fn activate(&self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    fn activate(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if !state.restored {
             state.active = true;
         }
+        state.active
     }
 
     fn draw(
@@ -110,10 +109,7 @@ impl TerminalGate {
         terminal: &mut DefaultTerminal,
         render: impl FnOnce(&mut Frame<'_>),
     ) -> io::Result<bool> {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if !state.active || state.restored {
             return Ok(false);
         }
@@ -122,19 +118,35 @@ impl TerminalGate {
     }
 
     fn restore(&self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        finish_restore(Some(state), reset_terminal);
+    }
+
+    fn restore_after_panic(&self, reset: impl FnOnce()) {
+        let state = match self.state.try_lock() {
+            Ok(state) => Some(state),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        };
+        finish_restore(state, reset);
+    }
+}
+
+fn finish_restore(mut state: Option<MutexGuard<'_, TerminalState>>, reset: impl FnOnce()) {
+    if let Some(state) = &mut state {
         if state.restored {
             return;
         }
         state.active = false;
         state.restored = true;
-        let _lock = stdout().lock();
-        let _ = ratatui::try_restore();
-        let _ = execute!(stdout(), Show);
     }
+    reset();
+}
+
+fn reset_terminal() {
+    let _lock = stdout().lock();
+    let _ = ratatui::try_restore();
+    let _ = execute!(stdout(), Show);
 }
 
 struct RestoreGuard {
@@ -147,46 +159,11 @@ impl Drop for RestoreGuard {
     }
 }
 
-#[derive(Default)]
 struct LoginForm {
     url: String,
     username: String,
     password: String,
-    field: FieldState,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum FieldState {
-    #[default]
-    Url,
-    Username,
-    Password,
-}
-
-impl FieldState {
-    fn as_ui(self) -> Field {
-        match self {
-            Self::Url => Field::Url,
-            Self::Username => Field::Username,
-            Self::Password => Field::Password,
-        }
-    }
-
-    fn next(self) -> Self {
-        match self {
-            Self::Url => Self::Username,
-            Self::Username => Self::Password,
-            Self::Password => Self::Url,
-        }
-    }
-
-    fn prev(self) -> Self {
-        match self {
-            Self::Url => Self::Password,
-            Self::Username => Self::Url,
-            Self::Password => Self::Username,
-        }
-    }
+    field: Field,
 }
 
 impl LoginForm {
@@ -199,8 +176,8 @@ impl LoginForm {
         Self {
             url,
             username: String::new(),
-            password: String::new(),
-            field: FieldState::Url,
+            password: String::with_capacity(PASSWORD_CAPACITY),
+            field: Field::Url,
         }
     }
 
@@ -208,7 +185,7 @@ impl LoginForm {
         self.url.clear();
         self.username.clear();
         clear_secret(&mut self.password);
-        self.field = FieldState::Url;
+        self.field = Field::Url;
     }
 
     fn clear_password(&mut self) {
@@ -217,17 +194,17 @@ impl LoginForm {
 
     fn push_char(&mut self, ch: char) {
         match self.field {
-            FieldState::Url => {
-                if ui::is_safe_char(ch) && self.url.chars().count() < MAX_URL_CHARS {
+            Field::Url => {
+                if config::safe_char(ch) && self.url.chars().count() < MAX_URL_CHARS {
                     self.url.push(ch);
                 }
             }
-            FieldState::Username => {
-                if ui::is_safe_char(ch) && self.username.chars().count() < MAX_USERNAME_CHARS {
+            Field::Username => {
+                if config::safe_char(ch) && self.username.chars().count() < MAX_USERNAME_CHARS {
                     self.username.push(ch);
                 }
             }
-            FieldState::Password => {
+            Field::Password => {
                 if !ch.is_control() && self.password.chars().count() < MAX_PASSWORD_CHARS {
                     self.password.push(ch);
                 }
@@ -237,13 +214,13 @@ impl LoginForm {
 
     fn backspace(&mut self) {
         match self.field {
-            FieldState::Url => {
+            Field::Url => {
                 self.url.pop();
             }
-            FieldState::Username => {
+            Field::Username => {
                 self.username.pop();
             }
-            FieldState::Password => {
+            Field::Password => {
                 self.password.pop();
             }
         }
@@ -252,7 +229,7 @@ impl LoginForm {
     fn take_credentials(&mut self) -> (String, String, String) {
         let url = self.url.clone();
         let username = self.username.clone();
-        let password = mem::take(&mut self.password);
+        let password = mem::replace(&mut self.password, String::with_capacity(PASSWORD_CAPACITY));
         (url, username, password)
     }
 }
@@ -307,7 +284,7 @@ impl App {
                 service: ServiceState::Unknown,
             },
             mode: Mode::Status,
-            login: LoginForm::default(),
+            login: LoginForm::open(""),
             error: None,
             error_from_snapshot: false,
             colors,
@@ -351,7 +328,7 @@ impl App {
                 url: &self.login.url,
                 username: &self.login.username,
                 masked_len: self.login.password.chars().count(),
-                field: self.login.field.as_ui(),
+                field: self.login.field,
             },
             Mode::Slots { selected } => Screen::Slots {
                 selected: *selected,
@@ -467,9 +444,9 @@ impl App {
                 self.login.backspace();
             }
             KeyCode::Enter => match self.login.field {
-                FieldState::Url => self.login.field = FieldState::Username,
-                FieldState::Username => self.login.field = FieldState::Password,
-                FieldState::Password => {
+                Field::Url => self.login.field = Field::Username,
+                Field::Username => self.login.field = Field::Password,
+                Field::Password => {
                     let (url, username, password) = self.login.take_credentials();
                     self.error = None;
                     self.error_from_snapshot = false;
@@ -610,9 +587,9 @@ impl App {
             }
             Err(err) => {
                 self.login.field = if err == Error::InvalidUrl {
-                    FieldState::Url
+                    Field::Url
                 } else {
-                    FieldState::Password
+                    Field::Password
                 };
                 self.error = Some(err);
                 self.error_from_snapshot = false;
@@ -720,7 +697,10 @@ pub fn run() -> Result<(), Error> {
     install_signal_handler(gate.clone(), stop.clone(), event_tx.clone())?;
     let _guard = RestoreGuard { gate: gate.clone() };
     let mut terminal = ratatui::try_init().map_err(|_| Error::Terminal)?;
-    gate.activate();
+    if !gate.activate() {
+        reset_terminal();
+        return Ok(());
+    }
     install_panic_hook(gate.clone());
 
     let size = terminal
@@ -768,7 +748,7 @@ fn install_signal_handler(
 
 fn install_panic_hook(gate: TerminalGate) {
     panic::set_hook(Box::new(move |_| {
-        gate.restore();
+        gate.restore_after_panic(reset_terminal);
         let _ = writeln!(io::stderr().lock(), "skinholder-cli: error interno");
         process::exit(101);
     }));
@@ -945,11 +925,6 @@ fn toggled_hours(current: &[u8], hour: u8) -> Vec<u8> {
         .collect()
 }
 
-fn clear_secret(secret: &mut String) {
-    let mut bytes = mem::take(secret).into_bytes();
-    bytes.fill(0);
-}
-
 #[cfg(test)]
 mod tests {
     use ratatui::crossterm::event::{KeyEvent, KeyEventKind};
@@ -1084,7 +1059,7 @@ mod tests {
         assert_eq!(app.error, Some(Error::Credentials));
         assert!(app.login.password.is_empty());
         assert_eq!(app.login.username, "qlmr");
-        assert_eq!(app.login.field, FieldState::Password);
+        assert_eq!(app.login.field, Field::Password);
 
         assert!(app.escape().is_continue());
         assert!(matches!(app.mode, Mode::Status));
@@ -1276,6 +1251,52 @@ mod tests {
         assert!(matches!(app.mode, Mode::Status));
 
         assert!(app.press(KeyCode::Char('q'), KeyModifiers::NONE).is_break());
+    }
+
+    #[test]
+    fn panic_restore_finishes_while_the_current_thread_holds_the_gate() {
+        let gate = TerminalGate::new();
+        assert!(gate.activate());
+        let held = gate.state.lock().unwrap();
+        let mut reset = false;
+
+        gate.restore_after_panic(|| reset = true);
+
+        assert!(reset);
+        assert!(held.active);
+        drop(held);
+    }
+
+    #[test]
+    fn activation_after_a_restore_reports_that_raw_mode_must_not_start() {
+        let gate = TerminalGate::new();
+        gate.restore_after_panic(|| {});
+
+        assert!(!gate.activate());
+    }
+
+    #[test]
+    fn password_never_reallocates_and_is_cleared_in_place() {
+        let mut form = LoginForm::open("");
+        form.field = Field::Password;
+        let buffer = form.password.as_ptr();
+        let capacity = form.password.capacity();
+
+        for _ in 0..=MAX_PASSWORD_CHARS {
+            form.push_char('\u{10FFFF}');
+        }
+        assert_eq!(form.password.chars().count(), MAX_PASSWORD_CHARS);
+        assert_eq!(form.password.as_ptr(), buffer);
+
+        form.clear_password();
+        assert!(form.password.is_empty());
+        assert_eq!(form.password.as_ptr(), buffer);
+        assert_eq!(form.password.capacity(), capacity);
+
+        form.push_char('p');
+        let (_, _, password) = form.take_credentials();
+        assert_eq!(password, "p");
+        assert!(form.password.capacity() >= PASSWORD_CAPACITY);
     }
 
     #[test]

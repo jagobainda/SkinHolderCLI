@@ -10,7 +10,7 @@ use ratatui::{
 };
 
 use crate::{
-    config::{Error, HOURS, Session},
+    config::{self, Error, HOURS, Session},
     palette::{ColorMode, Palette},
     registro::{MarketStats, Progress, Report, ResultCode, RunOutcome, Stage},
     schedule,
@@ -28,6 +28,24 @@ pub enum Field {
     Url,
     Username,
     Password,
+}
+
+impl Field {
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::Url => Self::Username,
+            Self::Username => Self::Password,
+            Self::Password => Self::Url,
+        }
+    }
+
+    pub(crate) fn prev(self) -> Self {
+        match self {
+            Self::Url => Self::Password,
+            Self::Username => Self::Url,
+            Self::Password => Self::Username,
+        }
+    }
 }
 
 pub enum Screen<'a> {
@@ -121,19 +139,8 @@ pub fn draw(frame: &mut Frame<'_>, view: &View<'_>) {
     }
 }
 
-pub(crate) fn is_safe_char(ch: char) -> bool {
-    !ch.is_control()
-        && !matches!(
-            ch,
-            '\u{061C}'
-                | '\u{200E}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2066}'..='\u{2069}'
-        )
-}
-
 pub(crate) fn sanitize_text(text: &str) -> String {
-    text.chars().filter(|ch| is_safe_char(*ch)).collect()
+    text.chars().filter(|ch| config::safe_char(*ch)).collect()
 }
 
 fn is_too_small(area: Rect) -> bool {
