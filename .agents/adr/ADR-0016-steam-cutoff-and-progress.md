@@ -39,12 +39,16 @@ connections opened at the start stayed in CLOSE-WAIT until the end.
   URLs, item names, tokens or remote text.
 - **Reading progress.** `registro::running` returns None when the file is
   absent. Only when it exists does it probe `run.lock` with try_lock and drop
-  it at once. A free lock means a stale file from a killed process, which is
-  ignored and left for the next run to replace. Any read, validation or lock
-  error also yields None, so a corrupt or tampered file can never break
-  `status` or the TUI. Values with `done > total` or `total > 250` are
-  invalid. The probe can make a run starting in the same microseconds report
-  Busy. That only happens with a stale file, at most once per TUI refresh.
+  it at once. A free lock means a stale file from a killed process: the
+  reader removes it while it holds the lock and returns None, so the probe
+  runs once per stale file. Any read, validation or lock error also yields
+  None, so an invalid file never fails a reader after the profile opened.
+  Values with `done > total` or `total > 250` are invalid. The probe holds
+  the lock for microseconds, so a run or login that tries it at that moment
+  gets Busy and a service slot is skipped. This needs a stale file, or a run
+  that ends between the existence check and the probe while another one
+  starts. Both are rare enough to accept instead of a platform specific
+  liveness check.
 - **Refresh.** While another process records, the TUI refreshes its
   snapshot every 2 s instead of 60 s, and `r` explains who is recording
   instead of starting a run. A socket IPC or reading the journal were
@@ -58,4 +62,10 @@ connections opened at the start stayed in CLOSE-WAIT until the end.
 
 Each API request opens its own connection. A recording now leaves a start
 line and, when it happens, a cutoff line in the [log](ADR-0012-logs.md).
-A `progress.json` left by a killed process stays until the next recording.
+A `progress.json` left by a killed process stays until a reader or the next
+recording replaces it. On Windows `config::open` still verifies every child
+of the profile, as before, so only an administrator could plant a file that
+stops `status` or the TUI from opening. While a renewal holds `token.lock`,
+`status` still reports Busy as in [ADR-0015](ADR-0015-review-hardening.md)
+and the TUI keeps its last snapshot. A Busy notice keeps the v1.0.0 rule for
+action errors and only clears early when a seen recording ends.

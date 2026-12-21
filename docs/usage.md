@@ -90,7 +90,7 @@ before releasing the lock. It is advisory: it holds only the owner, stage,
 counters, start time in UTC and the Steam cutoff flag, never URLs, item names,
 tokens or remote text, and it uses the same atomic replacement and private
 permissions as the other state files. Readers ignore it when `run.lock` is
-free (a file left by a killed process, replaced by the next recording) or when
+free (a file left by a killed process, which the reader then removes) or when
 it is unreadable or invalid.
 
 ```json

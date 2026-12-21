@@ -117,8 +117,13 @@ pub struct Running {
 pub fn running(paths: &Paths) -> Option<Running> {
     let path = paths.state.join(PROGRESS_FILE);
     fs::symlink_metadata(&path).ok()?;
-    if !matches!(config::try_run_lock(paths), Err(Error::Busy)) {
-        return None;
+    match config::try_run_lock(paths) {
+        Ok(_stale) => {
+            let _ = fs::remove_file(&path);
+            return None;
+        }
+        Err(Error::Busy) => (),
+        Err(_) => return None,
     }
     let running: Running = config::read_json(&path, Error::Storage).ok()??;
     (running.done <= running.total && running.total as usize <= HOLDINGS_LIMIT).then_some(running)
@@ -983,6 +988,25 @@ mod tests {
     }
 
     #[test]
+    fn two_rejected_items_at_the_end_skip_nothing() {
+        let profile = Profile::new();
+        let script = [Item::Priced, Item::Rejected, Item::Rejected];
+
+        let steam = steam_run(
+            &profile,
+            script.len(),
+            FAST,
+            &Stop::default(),
+            &|_| {},
+            scripted(&script),
+        );
+
+        assert_eq!(attempts(&steam.queried, script.len()), [1, 4, 4]);
+        assert_eq!(steam.report.outcome.result, ResultCode::Partial);
+        assert_eq!(steam.report.outcome.markets[0], steam_stats(1, 2, 2));
+    }
+
+    #[test]
     fn stop_interrupts_the_production_wait_after_a_429() {
         let profile = Profile::new();
         let stop = Stop::default();
@@ -1022,7 +1046,8 @@ mod tests {
         assert_eq!(running(paths), None);
         write(&progress(3, 28));
         assert_eq!(running(paths), None);
-        assert!(file.exists());
+        assert!(!file.exists());
+        write(&progress(3, 28));
 
         let held = config::try_run_lock(paths).unwrap();
         assert_eq!(

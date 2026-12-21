@@ -381,9 +381,18 @@ fn api_connections_close_as_soon_as_each_response_is_read() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let closed = Arc::new(Mutex::new(Vec::new()));
     let seen = Arc::clone(&closed);
+    listener.set_nonblocking(true).unwrap();
     let server = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
         for _ in 0..3 {
-            let (mut stream, _) = listener.accept().unwrap();
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+                    Err(_) => return,
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
             let request = Request::read(&mut stream);
             let body = match request.line.as_str() {
                 "POST /auth/login HTTP/1.1" => token_response("unused", "refresh-0"),
