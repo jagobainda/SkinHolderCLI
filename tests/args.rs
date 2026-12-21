@@ -120,14 +120,39 @@ fn binary_rejects_bogus_argument_with_exit_code_2_and_no_echo() {
 }
 
 #[test]
-fn binary_status_executes_stub() {
-    let output = ProcessCommand::new(env!("CARGO_BIN_EXE_skinholder-cli"))
-        .arg("status")
-        .output()
-        .unwrap();
+fn binary_status_prints_local_state_or_a_fixed_error() {
+    let mut command = ProcessCommand::new(env!("CARGO_BIN_EXE_skinholder-cli"));
+    command.arg("status");
+    #[cfg(unix)]
+    let root = std::env::temp_dir().join(format!("skinholder-args-{}", std::process::id()));
+    #[cfg(unix)]
+    command
+        .env("XDG_CONFIG_HOME", root.join("config"))
+        .env("XDG_STATE_HOME", root.join("state"));
 
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
+    let output = command.output().unwrap();
+
+    #[cfg(unix)]
+    let _ = std::fs::remove_dir_all(&root);
+    let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains(Error::Storage.message()), "{stderr}");
+    match output.status.code() {
+        Some(0) => {
+            assert!(stdout.starts_with("Sesión: Sin sesión\n"), "{stdout}");
+            assert!(stderr.is_empty(), "{stderr}");
+        }
+        Some(1) => {
+            let message = stderr
+                .strip_prefix("skinholder-cli: ")
+                .and_then(|message| message.strip_suffix('\n'))
+                .unwrap_or_default();
+            assert!(
+                [Error::Storage, Error::Service]
+                    .iter()
+                    .any(|error| error.message() == message),
+                "{stderr}"
+            );
+        }
+        code => panic!("unexpected exit code {code:?}"),
+    }
 }
