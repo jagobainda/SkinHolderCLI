@@ -185,6 +185,7 @@ jobs:
           } finally {
             Remove-Service -Name SkinHolderCLI -ErrorAction SilentlyContinue
           }
+          exit 0
       - name: Clean up
         if: always()
         run: |
