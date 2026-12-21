@@ -31,24 +31,30 @@ connections opened at the start stayed in CLOSE-WAIT until the end.
 - **Shared progress.** The holder of `run.lock` (service, `run-once` or TUI)
   writes `progress.json` in the state directory, defined in
   [architecture](../architecture.md), with [atomic replacement](ADR-0009-settings.md)
-  and [private permissions](ADR-0003-storage.md). It writes it right after the
-  session check and on every progress event, and removes it before releasing
-  the lock, after the state and log writes. Write and removal failures are
+  and [private permissions](ADR-0003-storage.md). Right after the session
+  check it takes `progress.lock` with a blocking lock and keeps it to the
+  end. It writes the file then and on every progress event, and removes it
+  after the state and log writes, before releasing both locks. Without
+  `progress.lock` it publishes nothing. Write and removal failures are
   ignored, because progress is advisory and must never fail a recording.
   It holds counters, stage, owner, start time and the cutoff flag only, never
   URLs, item names, tokens or remote text.
 - **Reading progress.** `registro::running` returns None when the file is
-  absent. Only when it exists does it probe `run.lock` with try_lock and drop
-  it at once. A free lock means a stale file from a killed process: the
-  reader removes it while it holds the lock and returns None, so the probe
-  runs once per stale file. Any read, validation or lock error also yields
-  None, so an invalid file never fails a reader after the profile opened.
-  Values with `done > total` or `total > 250` are invalid. The probe holds
-  the lock for microseconds, so a run or login that tries it at that moment
-  gets Busy and a service slot is skipped. This needs a stale file, or a run
-  that ends between the existence check and the probe while another one
-  starts. Both are rare enough to accept instead of a platform specific
-  liveness check.
+  absent. Only when it exists does it probe `progress.lock` with try_lock,
+  never `run.lock`, so a reader can never make a run, a login or a service
+  slot fail with Busy. A free lock means a stale file from a killed process
+  or a finished run: the reader removes it while it holds the lock and
+  returns None. A writer that starts meanwhile only waits for that removal,
+  and a login, which holds `run.lock` but not `progress.lock`, is never shown
+  as a recording. Any read, validation or lock error also yields None, so an
+  invalid file never fails a reader after the profile opened. Values with
+  `done > total` or `total > 250` are invalid. Other impossible combinations
+  of typed values are not rejected, since only the private profile can hold
+  them and they change no record.
+- **Session during a renewal.** When `token.lock` is busy and a recording is
+  in progress, the snapshot reports the session as stored instead of failing:
+  the recording only started with a stored session. Without a recording,
+  `status` keeps reporting Busy as in [ADR-0015](ADR-0015-review-hardening.md).
 - **Refresh.** While another process records, the TUI refreshes its
   snapshot every 2 s instead of 60 s, and `r` explains who is recording
   instead of starting a run. A socket IPC or reading the journal were
@@ -65,7 +71,5 @@ line and, when it happens, a cutoff line in the [log](ADR-0012-logs.md).
 A `progress.json` left by a killed process stays until a reader or the next
 recording replaces it. On Windows `config::open` still verifies every child
 of the profile, as before, so only an administrator could plant a file that
-stops `status` or the TUI from opening. While a renewal holds `token.lock`,
-`status` still reports Busy as in [ADR-0015](ADR-0015-review-hardening.md)
-and the TUI keeps its last snapshot. A Busy notice keeps the v1.0.0 rule for
-action errors and only clears early when a seen recording ends.
+stops `status` or the TUI from opening. A Busy notice keeps the v1.0.0 rule
+for action errors and only clears early when a seen recording ends.

@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     net::TcpListener,
     process::Command,
     sync::{Arc, Mutex},
@@ -388,11 +388,18 @@ fn api_connections_close_as_soon_as_each_response_is_read() {
             let mut stream = loop {
                 match listener.accept() {
                     Ok((stream, _)) => break stream,
-                    Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+                    Err(error)
+                        if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(10))
+                    }
                     Err(_) => return,
                 }
             };
             stream.set_nonblocking(false).unwrap();
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
             let request = Request::read(&mut stream);
             let body = match request.line.as_str() {
                 "POST /auth/login HTTP/1.1" => token_response("unused", "refresh-0"),

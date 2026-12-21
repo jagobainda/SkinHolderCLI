@@ -79,17 +79,18 @@ out of the total when known, the start time in `Europe/Madrid` and the Steam
 cutoff when it happened:
 
 ```text
-Registro en curso: servicio · Consultando precios de Steam 3/28 · desde 21/12/2026 10:00 · Steam cortado (429)
+Registro en curso: servicio · Consultando precios de Steam 28/28 · desde 21/12/2026 10:00 · Steam cortado (429)
 ```
 
 ## Recording progress
 
 The process that holds `run.lock` writes `progress.json` in the state directory
-right after the session check and on every progress event, and removes it
-before releasing the lock. It is advisory: it holds only the owner, stage,
+right after the session check and on every progress event, while it also holds
+`progress.lock`, and removes it before releasing both locks. It is advisory: it holds only the owner, stage,
 counters, start time in UTC and the Steam cutoff flag, never URLs, item names,
 tokens or remote text, and it uses the same atomic replacement and private
-permissions as the other state files. Readers ignore it when `run.lock` is
+permissions as the other state files. Readers only probe `progress.lock`, so
+they never block a recording or a login. They ignore the file when that lock is
 free (a file left by a killed process, which the reader then removes) or when
 it is unreadable or invalid.
 

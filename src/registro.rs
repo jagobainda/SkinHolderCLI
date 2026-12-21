@@ -117,7 +117,7 @@ pub struct Running {
 pub fn running(paths: &Paths) -> Option<Running> {
     let path = paths.state.join(PROGRESS_FILE);
     fs::symlink_metadata(&path).ok()?;
-    match config::try_run_lock(paths) {
+    match config::try_progress_lock(paths) {
         Ok(_stale) => {
             let _ = fs::remove_file(&path);
             return None;
@@ -131,6 +131,7 @@ pub fn running(paths: &Paths) -> Option<Running> {
 
 struct Tracker<'a> {
     paths: &'a Paths,
+    published: bool,
     running: Cell<Running>,
     progress: &'a dyn Fn(Progress),
 }
@@ -144,7 +145,9 @@ impl Tracker<'_> {
             ..self.running.get()
         };
         self.running.set(running);
-        let _ = config::write_json(&self.paths.state.join(PROGRESS_FILE), &running);
+        if self.published {
+            let _ = config::write_json(&self.paths.state.join(PROGRESS_FILE), &running);
+        }
         (self.progress)(Progress { stage, done, total });
     }
 
@@ -189,8 +192,10 @@ fn run(
     }
     let previous_success = last(paths)?.and_then(|outcome| outcome.last_saved_at);
     let now = Timestamp::now();
+    let progress_lock = config::progress_lock(paths).ok();
     let tracker = Tracker {
         paths,
+        published: progress_lock.is_some(),
         running: Cell::new(Running {
             owner,
             stage: Stage::Session,
@@ -1032,7 +1037,7 @@ mod tests {
     }
 
     #[test]
-    fn running_reports_only_a_valid_file_whose_writer_holds_the_run_lock() {
+    fn running_reports_only_a_valid_file_whose_writer_holds_the_progress_lock() {
         let profile = Profile::new();
         let paths = &profile.paths;
         let file = paths.state.join(PROGRESS_FILE);
@@ -1047,9 +1052,14 @@ mod tests {
         write(&progress(3, 28));
         assert_eq!(running(paths), None);
         assert!(!file.exists());
+        let login = config::try_run_lock(paths).unwrap();
+        write(&progress(3, 28));
+        assert_eq!(running(paths), None);
+        assert!(!file.exists());
+        drop(login);
         write(&progress(3, 28));
 
-        let held = config::try_run_lock(paths).unwrap();
+        let held = config::try_progress_lock(paths).unwrap();
         assert_eq!(
             running(paths),
             Some(Running {
@@ -1082,5 +1092,38 @@ mod tests {
             assert_eq!(running(paths), None);
         }
         drop(held);
+    }
+
+    #[test]
+    fn snapshot_shows_a_recording_while_its_renewal_holds_the_token_lock() {
+        let profile = Profile::new();
+        let paths = &profile.paths;
+        let server = Server::start(|request| {
+            Some(match request.line.as_str() {
+                "POST /auth/login HTTP/1.1" => tokens("unused", "first"),
+                _ => panic!("unexpected local request"),
+            })
+        });
+        api::login(paths, &server.base, "name", "password").unwrap();
+        let renewal = config::token_lock(paths).unwrap();
+        let session = |paths| crate::service::snapshot(paths, Timestamp::now()).map(|s| s.session);
+
+        assert_eq!(session(paths), Err(Error::Busy));
+
+        let writer = config::try_progress_lock(paths).unwrap();
+        config::atomic_write(
+            &paths.state.join(PROGRESS_FILE),
+            br#"{"owner":"service","stage":"session","done":0,"total":0,"started_at":"2026-12-21T09:00:00Z","steam_stopped":false}"#,
+        )
+        .unwrap();
+        let snapshot = crate::service::snapshot(paths, Timestamp::now()).unwrap();
+
+        assert_eq!(snapshot.session, Session::Stored);
+        assert_eq!(
+            snapshot.running.map(|running| running.stage),
+            Some(Stage::Session)
+        );
+        drop(writer);
+        drop(renewal);
     }
 }

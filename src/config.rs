@@ -145,13 +145,25 @@ pub(crate) fn try_service_lock(paths: &Paths) -> Result<File, Error> {
 }
 
 pub(crate) fn token_lock(paths: &Paths) -> Result<File, Error> {
-    let file = lock_file(paths, "token.lock")?;
-    file.lock().map_err(|_| Error::Storage)?;
-    Ok(file)
+    lock(paths, "token.lock")
 }
 
 pub(crate) fn try_token_lock(paths: &Paths) -> Result<File, Error> {
     try_lock(paths, "token.lock")
+}
+
+pub(crate) fn progress_lock(paths: &Paths) -> Result<File, Error> {
+    lock(paths, "progress.lock")
+}
+
+pub(crate) fn try_progress_lock(paths: &Paths) -> Result<File, Error> {
+    try_lock(paths, "progress.lock")
+}
+
+fn lock(paths: &Paths, name: &str) -> Result<File, Error> {
+    let file = lock_file(paths, name)?;
+    file.lock().map_err(|_| Error::Storage)?;
+    Ok(file)
 }
 
 fn try_lock(paths: &Paths, name: &str) -> Result<File, Error> {

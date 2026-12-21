@@ -39,7 +39,11 @@ pub struct Snapshot {
 
 pub fn snapshot(paths: &Paths, now: Timestamp) -> Result<Snapshot, Error> {
     let settings = config::load(paths)?;
-    let session = config::session(paths)?;
+    let running = registro::running(paths);
+    let session = match config::session(paths) {
+        Err(Error::Busy) if running.is_some() => Session::Stored,
+        session => session?,
+    };
     let last = registro::last(paths)?;
     let next = schedule::next(now, &settings.hours)?;
     Ok(Snapshot {
@@ -48,7 +52,7 @@ pub fn snapshot(paths: &Paths, now: Timestamp) -> Result<Snapshot, Error> {
         last,
         next,
         service: platform_status(),
-        running: registro::running(paths),
+        running,
     })
 }
 

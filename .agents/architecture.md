@@ -336,7 +336,8 @@ tokens or individual positions. Login never changes execution history.
 }
 ```
 
-`progress.json` exists only while its writer holds `run.lock`. Stage uses
+`progress.json` exists only while its writer holds `run.lock` and
+`progress.lock`, per [ADR-0016](adr/ADR-0016-steam-cutoff-and-progress.md). Stage uses
 the snake_case names of `Stage`, owner is `service`, `run_once` or `tui`,
 `done` counts processed holdings of the stage out of `total` (0 when
 indeterminate) and `started_at` is the start in whole seconds.
@@ -345,7 +346,7 @@ indeterminate) and `started_at` is the start in whole seconds.
 {"owner":"service","stage":"steam","done":3,"total":28,"started_at":"2026-12-21T09:00:00Z","steam_stopped":false}
 ```
 
-`run.lock`, `token.lock` and `service.lock` are permanent empty regular files,
+`run.lock`, `token.lock`, `progress.lock` and `service.lock` are permanent empty regular files,
 opened read/write without truncation. Hold the File until release by drop.
 Never rename or delete lock files. Linux logs go to stdout/stderr and journald.
 Windows uses `service.log` and at most one `service.log.1`, 1 MiB each.
