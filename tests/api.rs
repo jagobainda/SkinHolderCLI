@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use skinholder_cli::{
     api,
     config::{self, Error, Paths, Session},
-    registro::{self, ResultCode},
+    registro::{self, Owner, ResultCode},
     stop::Stop,
 };
 
@@ -166,7 +166,8 @@ fn refresh_marks_pending_before_http_and_keeps_ambiguous_rotations() {
         });
         login(&profile.paths, &server.base);
 
-        let first = registro::run_once(&profile.paths, &Stop::default(), &|_| {}).unwrap();
+        let first =
+            registro::run_once(&profile.paths, &Stop::default(), Owner::RunOnce, &|_| {}).unwrap();
         assert_eq!(first.outcome.error, Some(expected));
         assert_eq!(
             first.outcome.result,
@@ -186,7 +187,7 @@ fn refresh_marks_pending_before_http_and_keeps_ambiguous_rotations() {
         }
         if final_session != Session::Stored {
             assert_eq!(
-                registro::run_once(&profile.paths, &Stop::default(), &|_| {}),
+                registro::run_once(&profile.paths, &Stop::default(), Owner::RunOnce, &|_| {}),
                 Err(expected)
             );
         }
@@ -204,7 +205,8 @@ fn refresh_to_a_closed_port_clears_pending_and_keeps_the_token() {
     login(&profile.paths, &server.base);
     drop(server);
 
-    let report = registro::run_once(&profile.paths, &Stop::default(), &|_| {}).unwrap();
+    let report =
+        registro::run_once(&profile.paths, &Stop::default(), Owner::RunOnce, &|_| {}).unwrap();
 
     assert_eq!(report.outcome.result, ResultCode::Failed);
     assert_eq!(report.outcome.error, Some(Error::Network));
@@ -249,7 +251,8 @@ fn repeated_protected_401_expires_the_rotated_token_after_one_replay() {
     });
     login(&profile.paths, &server.base);
 
-    let report = registro::run_once(&profile.paths, &Stop::default(), &|_| {}).unwrap();
+    let report =
+        registro::run_once(&profile.paths, &Stop::default(), Owner::RunOnce, &|_| {}).unwrap();
 
     assert_eq!(report.outcome.result, ResultCode::Expired);
     assert_eq!(report.outcome.error, Some(Error::Expired));
@@ -270,7 +273,8 @@ fn failed_token_replacement_leaves_the_original_token_pending() {
     });
     login(&profile.paths, &server.base);
 
-    let report = registro::run_once(&profile.paths, &Stop::default(), &|_| {}).unwrap();
+    let report =
+        registro::run_once(&profile.paths, &Stop::default(), Owner::RunOnce, &|_| {}).unwrap();
 
     assert_eq!(report.outcome.error, Some(Error::Uncertain));
     assert_eq!(config::session(&profile.paths), Ok(Session::Uncertain));
@@ -295,7 +299,7 @@ fn cancellation_during_refresh_persists_rotation_before_finishing() {
     });
     login(&profile.paths, &server.base);
 
-    let report = registro::run_once(&profile.paths, &stop, &|_| {}).unwrap();
+    let report = registro::run_once(&profile.paths, &stop, Owner::RunOnce, &|_| {}).unwrap();
 
     assert_eq!(report.outcome.result, ResultCode::Cancelled);
     assert_eq!(config::session(&profile.paths), Ok(Session::Stored));
@@ -332,7 +336,7 @@ fn another_process_holding_the_run_lock_prevents_login_and_recording() {
             Err(Error::Busy)
         );
         assert_eq!(
-            registro::run_once(&paths, &Stop::default(), &|_| {}),
+            registro::run_once(&paths, &Stop::default(), Owner::RunOnce, &|_| {}),
             Err(Error::Busy)
         );
         return;

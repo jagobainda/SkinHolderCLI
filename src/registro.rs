@@ -12,7 +12,8 @@ use crate::{
 const STATE_FILE: &str = "state.json";
 const HOLDINGS_LIMIT: usize = 250;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Stage {
     Session,
     Items,
@@ -91,11 +92,39 @@ pub struct Report {
     pub logged: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Owner {
+    Service,
+    RunOnce,
+    Tui,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Running {
+    pub owner: Owner,
+    pub stage: Stage,
+    pub done: u32,
+    pub total: u32,
+    pub started_at: Timestamp,
+    pub steam_stopped: bool,
+}
+
+pub fn running(_paths: &Paths) -> Option<Running> {
+    None
+}
+
 pub fn last(paths: &Paths) -> Result<Option<RunOutcome>, Error> {
     config::read_json(&paths.state.join(STATE_FILE), Error::Storage)
 }
 
-pub fn run_once(paths: &Paths, stop: &Stop, progress: &dyn Fn(Progress)) -> Result<Report, Error> {
+pub fn run_once(
+    paths: &Paths,
+    stop: &Stop,
+    _owner: Owner,
+    progress: &dyn Fn(Progress),
+) -> Result<Report, Error> {
     run(paths, stop, progress, &MarketUrls::LIVE)
 }
 

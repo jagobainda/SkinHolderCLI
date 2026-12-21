@@ -26,7 +26,7 @@ use crate::{
     api::{self, clear_secret},
     config::{self, Error, HOURS, Paths, Session, Settings},
     palette::{self, ColorMode},
-    registro::{self, Progress, Report, Stage},
+    registro::{self, Owner, Progress, Report, Stage},
     service::{self, ServiceState, Snapshot},
     stop::Stop,
     ui::{self, Field, Screen, View},
@@ -282,6 +282,7 @@ impl App {
                 last: None,
                 next: None,
                 service: ServiceState::Unknown,
+                running: None,
             },
             mode: Mode::Status,
             login: LoginForm::open(""),
@@ -797,7 +798,7 @@ fn worker_loop(paths: Paths, stop: Stop, work_rx: Receiver<Work>, events: Sender
             }
             Work::Record => {
                 let progress_tx = events.clone();
-                let result = registro::run_once(&paths, &stop, &|progress| {
+                let result = registro::run_once(&paths, &stop, Owner::Tui, &|progress| {
                     let _ = progress_tx.send(Event::Progress(progress));
                 });
                 let _ = events.send(Event::RecordDone(result));

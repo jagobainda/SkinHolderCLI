@@ -1,0 +1,58 @@
+# ADR-0016: Steam cutoff and shared progress
+
+## Status
+
+Accepted
+
+## Context
+
+On 2026-12-21 a service installed on a VPS whose IP Steam blocks spent more
+than two hours in the Steam stage: four 429 answers per item, 65 s apart.
+Meanwhile the process held `run.lock`, wrote no state and no log line, and
+the TUI only answered `r` with the generic Busy message. The two API
+connections opened at the start stayed in CLOSE-WAIT until the end.
+
+## Decision
+
+- **Steam cutoff.** An item is *rejected* when all four of its attempts got
+  `429`. It *answers* when any attempt got another HTTP response, including
+  `2xx` and unreadable bodies. Otherwise (only `429` and network errors or
+  timeouts) it is *neutral*. Count consecutive rejected items. An answering
+  item resets the count, a neutral one leaves it unchanged. At two, stop
+  querying Steam: every remaining item keeps `precioSteam: null` and counts
+  as missing without its own warning, and the cutoff adds one Steam warning.
+  The record is saved as usual, so it ends Partial. The 3,400 ms interval and
+  the 65 s waits of the [wire contract](../api-contract.md) are unchanged.
+  A blocked IP now costs about 7 min. Cutting after one item was rejected as
+  too eager for a single transient rejection.
+- **Shared progress.** The holder of `run.lock` (service, `run-once` or TUI)
+  writes `progress.json` in the state directory, defined in
+  [architecture](../architecture.md), with [atomic replacement](ADR-0009-settings.md)
+  and [private permissions](ADR-0003-storage.md). It writes it right after the
+  session check and on every progress event, and removes it before releasing
+  the lock, after the state and log writes. Write and removal failures are
+  ignored, because progress is advisory and must never fail a recording.
+  It holds counters, stage, owner, start time and the cutoff flag only, never
+  URLs, item names, tokens or remote text.
+- **Reading progress.** `registro::running` returns None when the file is
+  absent. Only when it exists does it probe `run.lock` with try_lock and drop
+  it at once. A free lock means a stale file from a killed process, which is
+  ignored and left for the next run to replace. Any read, validation or lock
+  error also yields None, so a corrupt or tampered file can never break
+  `status` or the TUI. Values with `done > total` or `total > 250` are
+  invalid. The probe can make a run starting in the same microseconds report
+  Busy. That only happens with a stale file, at most once per TUI refresh.
+- **Refresh.** While another process records, the TUI refreshes its
+  snapshot every 2 s instead of 60 s, and `r` explains who is recording
+  instead of starting a run. A socket IPC or reading the journal were
+  rejected as larger and platform specific.
+- **API connections.** Both API agents keep no idle connections
+  (`max_idle_connections(0)` in ureq 3.6.0), so each socket closes when its
+  response has been read. This matches the no idle keepalive rule of
+  [ADR-0002](ADR-0002-session.md). The Steam and feed agents are unchanged.
+
+## Consequences
+
+Each API request opens its own connection. A recording now leaves a start
+line and, when it happens, a cutoff line in the [log](ADR-0012-logs.md).
+A `progress.json` left by a killed process stays until the next recording.

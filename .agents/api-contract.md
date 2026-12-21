@@ -64,6 +64,7 @@ TokenResponse:
 - Other non-2xx statuses, network errors and timeouts are transient: wait 5 s and retry; the third transient failure ends the item. The `429` and transient counters are independent and per item.
 - Parse a `2xx` body: use `lowest_price` when it is a positive string that parses; otherwise `median_price` (warning). Keep ASCII digits, `,`, `.` and `-`; replace `--` with `00`; remove `.` thousands separators; turn the decimal `,` into `.`; parse invariantly. `1.234,56€` → `1234.56`, `1,--€` → `1.00`. The `success` field is ignored. Invalid JSON, a non-object root or both prices missing give a warning and no price, without retry.
 - A failed item gets `precioSteam: null` and the run continues.
+- After two consecutive items whose four attempts all got `429`, stop querying Steam: the remaining items get `precioSteam: null`. See [ADR-0016](adr/ADR-0016-steam-cutoff-and-progress.md) for which items reset the count.
 
 ## CSFloat and Buff
 

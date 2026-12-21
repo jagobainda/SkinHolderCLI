@@ -130,11 +130,22 @@ pub struct RunOutcome {
     pub error: Option<Error>,
 }
 pub struct Report { pub outcome: RunOutcome, pub state_saved: bool, pub logged: bool }
+pub enum Owner { Service, RunOnce, Tui }
+pub struct Running {
+    pub owner: Owner, pub stage: Stage, pub done: u32, pub total: u32,
+    pub started_at: Timestamp, pub steam_stopped: bool,
+}
 pub fn last(paths: &Paths) -> Result<Option<RunOutcome>, Error>
-pub fn run_once(paths: &Paths, stop: &Stop, progress: &dyn Fn(Progress)) -> Result<Report, Error>
+pub fn running(paths: &Paths) -> Option<Running>
+pub fn run_once(
+    paths: &Paths, stop: &Stop, owner: Owner, progress: &dyn Fn(Progress),
+) -> Result<Report, Error>
 ```
 
 `total == 0` means indeterminate. Use counters only, never item names.
+`owner` names the caller: the service loop, `run-once` or the TUI worker.
+`running` reports a recording held by another process, per
+[ADR-0016](adr/ADR-0016-steam-cutoff-and-progress.md), and never fails.
 `last` returns None on absence. Before starting, errors such as Busy, unreadable
 settings or missing login return Err without changing state. Missing login maps
 to Credentials, Expired and Uncertain to their namesake errors. After starting,
@@ -172,6 +183,7 @@ pub struct Snapshot {
     pub last: Option<RunOutcome>,
     pub next: Option<Timestamp>,
     pub service: ServiceState,
+    pub running: Option<Running>,
 }
 pub fn snapshot(paths: &Paths, now: Timestamp) -> Result<Snapshot, Error>
 pub fn run() -> Result<(), Error>
@@ -185,7 +197,7 @@ pub(crate) fn run_loop(paths: &Paths, stop: &Stop) -> Result<(), Error>
 A snapshot reads local files, schedule and service manager only. Unknown means
 the manager could not be queried. Stopped includes installed but inactive.
 Status prints session, last success and attempt with issues, next configured
-slot and service state. Unknown is visible and makes the command fail.
+slot, service state and, when present, the recording in progress. Unknown is visible and makes the command fail.
 `run_once()` is the foreground wrapper for `registro::run_once`, independent
 of enabled hours. It prints a safe summary. Neither command starts the service.
 
@@ -206,6 +218,8 @@ service errors on transitions only. See [ADR-0012](adr/ADR-0012-logs.md).
 ```rust
 pub(crate) fn record(paths: &Paths, outcome: &RunOutcome) -> Result<(), Error>
 pub(crate) fn failure(paths: &Paths, error: Error) -> Result<(), Error>
+pub(crate) fn started(paths: &Paths, owner: Owner) -> Result<(), Error>
+pub(crate) fn steam_stopped(paths: &Paths, done: u32, total: u32) -> Result<(), Error>
 ```
 
 ### tui.rs, palette.rs and ui.rs
@@ -255,7 +269,8 @@ pub fn draw(frame: &mut ratatui::Frame<'_>, view: &View<'_>)
 - TUI main thread owns the terminal and view. A blocking input reader and
   one worker send events over std mpsc. Worker handles login, hours changes,
   snapshots and immediate runs serially. Refresh on entry, after actions and
-  every 60 s when idle. Keep the last snapshot on errors. No background refresh
+  every 60 s when idle, or every 2 s while the snapshot shows another
+  process recording. Keep the last snapshot on errors. No background refresh
   of credentials. Exit requests stop and lets an in-flight rotation finish.
   The recording caller alone sends progress, joining the three parallel
   feed workers before sequential Steam requests.
@@ -319,6 +334,15 @@ tokens or individual positions. Login never changes execution history.
   ],
   "error":null
 }
+```
+
+`progress.json` exists only while its writer holds `run.lock`. Stage uses
+the snake_case names of `Stage`, owner is `service`, `run_once` or `tui`,
+`done` counts processed holdings of the stage out of `total` (0 when
+indeterminate) and `started_at` is the start in whole seconds.
+
+```json
+{"owner":"service","stage":"steam","done":3,"total":28,"started_at":"2026-12-21T09:00:00Z","steam_stopped":false}
 ```
 
 `run.lock`, `token.lock` and `service.lock` are permanent empty regular files,

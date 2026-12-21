@@ -2,8 +2,9 @@
 
 ## Status
 
-Implemented. HTTP 200 from Steam remains unverified. The rejections observed
-on 2026-12-21 also hit the header-free .NET client, so the cause is the IP.
+Implemented and verified. On 2026-12-21 at 12:10 local time, from a home IP,
+the client received HTTP 200 on three of three items. The rejections seen
+earlier that day came from blocked IPs, not from the client fingerprint.
 
 ## Context
 
@@ -43,3 +44,11 @@ Desktop, each recording was saved with Steam prices set to null.
 Reproduce the opt-in checks with
 `cargo test --lib live_steam -- --ignored --nocapture` and
 `cargo test --lib live_market_feeds -- --ignored --nocapture`.
+
+At 12:10 local time on 2026-12-21, from the user's home IP, `live_steam`
+received HTTP 200 on its three items, and the header-free .NET `HttpClient`
+also received 200. The same morning the service on the VPS received only
+429 with a null body for every attempt of every item. Steam accepts this
+client and blocks the VPS IP. Recordings from a blocked IP stop querying
+Steam after two fully rejected items and save without Steam prices, per
+[ADR-0016](ADR-0016-steam-cutoff-and-progress.md).

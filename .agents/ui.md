@@ -42,6 +42,14 @@ Redraw on input, resize, worker messages or snapshot changes.
   and `›` plus bold for focus. ↑↓ stop at the ends. Space or Enter toggles
   and saves immediately. Wait for save before another toggle. Permit all off.
   Show `No se pudo guardar` on failure and restore confirmed values. m closes.
+- When the snapshot shows another process recording, Registro (and the
+  compact box) shows `Registro en curso (servicio)`, `(run-once)` or
+  `(otra TUI)` by owner, the stage label with done/total when known and,
+  after a cutoff, `Steam cortado (429)`. r then starts nothing and shows
+  `El servicio ya está registrando; espera a que termine`, or
+  `Ya hay un registro en curso; espera a que termine` for other owners,
+  also when a run returns Busy and the refreshed snapshot shows one.
+  `status` prints the same owner, stage and counters.
 - **Registro en curso** shows stage and done/total when known. Keep input
   responsive, block concurrent actions. **Resultado** distinguishes Guardado,
   Guardado parcial, Fallido, Sesión caducada and Cancelado. List affected

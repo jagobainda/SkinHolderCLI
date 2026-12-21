@@ -10,7 +10,7 @@ use jiff::{SignedDuration, Timestamp};
 use crate::{
     config::{self, Error, HOURS, Paths, Session, Settings},
     log,
-    registro::{self, MarketStats, Report, ResultCode, RunOutcome},
+    registro::{self, MarketStats, Owner, Report, ResultCode, RunOutcome, Running},
     schedule,
     stop::Stop,
     ui::{self, MARKETS, MISSING_RECEIPT, UNKNOWN},
@@ -34,6 +34,7 @@ pub struct Snapshot {
     pub last: Option<RunOutcome>,
     pub next: Option<Timestamp>,
     pub service: ServiceState,
+    pub running: Option<Running>,
 }
 
 pub fn snapshot(paths: &Paths, now: Timestamp) -> Result<Snapshot, Error> {
@@ -47,6 +48,7 @@ pub fn snapshot(paths: &Paths, now: Timestamp) -> Result<Snapshot, Error> {
         last,
         next,
         service: platform_status(),
+        running: registro::running(paths),
     })
 }
 
@@ -110,7 +112,7 @@ pub fn run_once() -> Result<(), Error> {
     let stop = Stop::default();
     let handler = stop.clone();
     ctrlc::set_handler(move || handler.request()).map_err(|_| Error::Service)?;
-    let report = registro::run_once(&paths, &stop, &|_| {})?;
+    let report = registro::run_once(&paths, &stop, Owner::RunOnce, &|_| {})?;
     print(&report_text(&report)?)?;
     report_result(&report)
 }
@@ -130,7 +132,10 @@ pub(crate) fn run_loop(paths: &Paths, stop: &Stop) -> Result<(), Error> {
         let step = scheduler.step(now, jumped, files.settings.as_ref(), files.session);
         let wait = match step {
             Ok(Step::Run) => {
-                failures.note(paths, registro::run_once(paths, stop, &|_| {}).map(drop));
+                failures.note(
+                    paths,
+                    registro::run_once(paths, stop, Owner::Service, &|_| {}).map(drop),
+                );
                 continue;
             }
             Ok(Step::Sleep(wait)) => wait,
@@ -887,6 +892,7 @@ mod tests {
             last: Some(outcome(ResultCode::Partial, None)),
             next: Some(at("2026-12-21T21:00:00Z")),
             service: ServiceState::Running,
+            running: None,
         };
 
         assert_eq!(
@@ -907,6 +913,7 @@ mod tests {
             last: None,
             next: None,
             service: ServiceState::Absent,
+            running: None,
         };
 
         assert_eq!(

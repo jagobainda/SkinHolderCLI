@@ -33,6 +33,7 @@ fn base_snapshot() -> Snapshot {
         last: Some(sample_outcome(ResultCode::Saved)),
         next: Some(sample_timestamp()),
         service: ServiceState::Running,
+        running: None,
     }
 }
 
