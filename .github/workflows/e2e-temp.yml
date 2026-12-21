@@ -1,0 +1,175 @@
+name: E2E (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TERM: xterm-256color
+  API: http://127.0.0.1:5071
+  PG: /usr/lib/postgresql/18/bin
+  PGPORT: '5437'
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: cli
+      - uses: actions/checkout@v7
+        with:
+          repository: jagobainda/SkinHolderAPI
+          path: api
+      - uses: actions/checkout@v7
+        with:
+          repository: jagobainda/SkinHolderWeb
+          path: web
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: api/global.json
+      - name: Install PostgreSQL 18 and tmux
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y postgresql-common tmux
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-18
+          echo "EVIDENCE=$RUNNER_TEMP/evidence" >> "$GITHUB_ENV"
+          echo "CLI=$GITHUB_WORKSPACE/cli/target/release/skinholder-cli" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/evidence"
+      - name: Start a disposable database
+        run: |
+          set -euo pipefail
+          data="$RUNNER_TEMP/pgdata"
+          "$PG/initdb" -D "$data" -U postgres --auth=trust --encoding=UTF8
+          "$PG/pg_ctl" -D "$data" -o "-h 127.0.0.1 -p $PGPORT -k $RUNNER_TEMP" -l "$RUNNER_TEMP/pg.log" -w start
+          sql() { "$PG/psql" -h 127.0.0.1 -p "$PGPORT" -U postgres -v ON_ERROR_STOP=1 "$@"; }
+          password=$(openssl rand -hex 24)
+          echo "::add-mask::$password"
+          sql -d postgres -c "CREATE ROLE shapi LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD '$password'"
+          for db in skinholderdb skinholderlog; do
+            "$PG/createdb" -h 127.0.0.1 -p "$PGPORT" -U postgres --encoding=UTF8 --template=template0 "$db"
+            sql --single-transaction -d "$db" -f "api/SkinHolderAPI/Utils/postgres/$db.sql"
+            sql -d "$db" -c "GRANT CONNECT ON DATABASE $db TO shapi" -c "GRANT USAGE ON SCHEMA public TO shapi" -c "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO shapi"
+          done
+          PGCLIENTENCODING=UTF8 sql -d skinholderdb -f web/tests/e2e/fixtures/seed.sql
+          sql -d skinholderdb -At -c "SELECT count(*) FROM registros" > "$EVIDENCE/registros-before.txt"
+          echo "DB_PASSWORD=$password" >> "$GITHUB_ENV"
+      - name: Start the API
+        run: |
+          set -euo pipefail
+          key=$(openssl rand -base64 48)
+          echo "::add-mask::$key"
+          dotnet build api/SkinHolderAPI/SkinHolderAPI.csproj -c Release
+          connection="Host=127.0.0.1;Port=$PGPORT;Username=shapi;Password=$DB_PASSWORD"
+          ASPNETCORE_ENVIRONMENT=Development \
+          ASPNETCORE_URLS="$API" \
+          ConnectionStrings__DefaultConnection="$connection;Database=skinholderdb" \
+          ConnectionStrings__LogConnection="$connection;Database=skinholderlog" \
+          Jwt__SigningKey="$key" \
+          Jwt__AccessTokenMinutes=10 \
+          Turnstile__SecretKey=1x0000000000000000000000000000000AA \
+          RateLimiting__Login__PermitLimit=100 \
+          RateLimiting__Global__PermitLimit=1000 \
+          nohup dotnet run --no-build -c Release --no-launch-profile --project api/SkinHolderAPI/SkinHolderAPI.csproj > "$RUNNER_TEMP/api.log" 2>&1 &
+          for _ in $(seq 90); do
+            if ss -ltn | grep -q '127.0.0.1:5071 '; then exit 0; fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/api.log"
+          exit 1
+      - name: Build the CLI
+        working-directory: cli
+        run: cargo build --locked --release
+      - name: Sign in through the TUI
+        run: |
+          set -euo pipefail
+          password=$(grep -oP '"web-demo":\s*"\K[^"]+' web/tests/e2e/fixtures/users.ts)
+          echo "::add-mask::$password"
+          tmux new-session -d -s login -x 100 -y 30 "$CLI"
+          sleep 2
+          tmux send-keys -t login l
+          sleep 1
+          tmux send-keys -t login -N 120 BSpace
+          tmux send-keys -t login -l "$API"
+          tmux send-keys -t login Tab
+          tmux send-keys -t login -l web-demo
+          tmux send-keys -t login Tab
+          tmux send-keys -t login -l "$password"
+          tmux send-keys -t login Enter
+          sleep 5
+          tmux capture-pane -p -t login > "$EVIDENCE/tui-login.txt"
+          tmux send-keys -t login q
+          sleep 1
+          "$CLI" status | tee "$EVIDENCE/status-before.txt"
+          grep -qx 'Sesión: Sesión guardada' "$EVIDENCE/status-before.txt"
+      - name: Record while status and another TUI watch
+        run: |
+          set -euo pipefail
+          state="$HOME/.local/state/skinholder-cli"
+          "$CLI" run-once > "$EVIDENCE/run-once.out" 2> "$EVIDENCE/run-once.err" &
+          pid=$!
+          for _ in $(seq 180); do
+            if grep -q '"stage":"steam"' "$state/progress.json" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          cp "$state/progress.json" "$EVIDENCE/progress.json"
+          stat -c '%a %U' "$state" "$state/progress.json" > "$EVIDENCE/progress-mode.txt"
+          tmux new-session -d -s wide -x 100 -y 50 "$CLI"
+          tmux new-session -d -s narrow -x 80 -y 24 "$CLI"
+          tmux new-session -d -s compact -x 30 -y 8 "$CLI"
+          for n in 1 2 3; do
+            sleep 4
+            ss -tanp > "$EVIDENCE/ss-$n.txt"
+            "$CLI" status > "$EVIDENCE/status-$n.txt"
+            for s in wide narrow compact; do tmux capture-pane -p -t "$s" > "$EVIDENCE/tui-$s-$n.txt"; done
+          done
+          for s in wide narrow compact; do tmux send-keys -t "$s" r; done
+          sleep 1
+          for s in wide narrow compact; do tmux capture-pane -p -t "$s" > "$EVIDENCE/tui-$s-r.txt"; done
+          for s in wide narrow compact; do tmux send-keys -t "$s" q; done
+          code=0
+          wait "$pid" || code=$?
+          echo "$code" > "$EVIDENCE/run-once.code"
+          test ! -e "$state/progress.json"
+          cp "$state/state.json" "$EVIDENCE/state.json"
+          "$CLI" status > "$EVIDENCE/status-after.txt"
+          "$PG/psql" -h 127.0.0.1 -p "$PGPORT" -U postgres -d skinholderdb -At -c "SELECT count(*) FROM registros" > "$EVIDENCE/registros-after.txt"
+          "$PG/psql" -h 127.0.0.1 -p "$PGPORT" -U postgres -d skinholderdb -c "SELECT * FROM registros ORDER BY 1 DESC LIMIT 1" > "$EVIDENCE/registro-latest.txt"
+      - name: Check the evidence
+        run: |
+          set -euo pipefail
+          cd "$EVIDENCE"
+          cat run-once.code run-once.out run-once.err progress.json progress-mode.txt status-1.txt tui-wide-1.txt tui-wide-r.txt registros-before.txt registros-after.txt registro-latest.txt
+          grep -h ':5071' ss-*.txt || true
+          test "$(cat run-once.code)" = 0
+          test "$(cat registros-after.txt)" = "$(( $(cat registros-before.txt) + 1 ))"
+          grep -q '"event":"started","owner":"run_once"' run-once.err
+          jq -e 'keys == ["done","owner","stage","started_at","steam_stopped","total"] and .owner == "run_once" and .stage == "steam"' progress.json
+          grep -qx '700 runner' <(sed -n 1p progress-mode.txt)
+          grep -qx '600 runner' <(sed -n 2p progress-mode.txt)
+          for n in 1 2 3; do
+            if grep ':5071' "ss-$n.txt" | grep -q 'skinholder-cli'; then exit 1; fi
+            grep -q '^Registro en curso: run-once · ' "status-$n.txt"
+            grep -q 'Registro en curso (run-once)' "tui-wide-$n.txt"
+          done
+          grep -q 'Ya hay un registro en curso; espera a que termine' tui-wide-r.txt
+      - name: Show the API log on failure
+        if: failure()
+        run: tail -n 80 "$RUNNER_TEMP/api.log" || true
+      - name: Stop the services
+        if: always()
+        run: |
+          pkill -f 'SkinHolderAPI' || true
+          "$PG/pg_ctl" -D "$RUNNER_TEMP/pgdata" stop || true
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-evidence
+          path: ${{ runner.temp }}/evidence
