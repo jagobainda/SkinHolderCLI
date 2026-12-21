@@ -1,10 +1,18 @@
-use std::{fs, net::TcpListener, process::Command};
+use std::{
+    fs,
+    io::{Read, Write},
+    net::TcpListener,
+    process::Command,
+    sync::{Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
 
 use serde_json::{Value, json};
 use skinholder_cli::{
     api,
     config::{self, Error, Paths, Session},
-    registro::{self, Owner, ResultCode},
+    registro::{self, Owner, Progress, ResultCode, Stage},
     stop::Stop,
 };
 
@@ -13,7 +21,7 @@ mod http;
 #[path = "fixtures/profile.rs"]
 mod profile;
 
-use http::{Server, reply};
+use http::{Request, Server, reply};
 use profile::Profile;
 
 fn token_response(access: &str, refresh: &str) -> String {
@@ -363,5 +371,67 @@ fn another_process_holding_the_run_lock_prevents_login_and_recording() {
         child.status.success(),
         "{}",
         String::from_utf8_lossy(&child.stdout)
+    );
+}
+
+#[test]
+fn api_connections_close_as_soon_as_each_response_is_read() {
+    let profile = Profile::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let closed = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&closed);
+    let server = thread::spawn(move || {
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = Request::read(&mut stream);
+            let body = match request.line.as_str() {
+                "POST /auth/login HTTP/1.1" => token_response("unused", "refresh-0"),
+                "POST /auth/refresh HTTP/1.1" => token_response("access", "refresh-1"),
+                "GET /UserItems HTTP/1.1" => {
+                    r#"[{"itemId":42,"marketHashName":"item"}]"#.to_string()
+                }
+                _ => panic!("unexpected request"),
+            };
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 Reply\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let eof = matches!(stream.read(&mut [0; 1]), Ok(0));
+            seen.lock().unwrap().push((request.line, eof));
+        }
+    });
+    login(&profile.paths, &base);
+    let stop = Stop::default();
+    let before_feeds = |progress: Progress| {
+        if progress.stage != Stage::CsFloat {
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while closed.lock().unwrap().len() < 3 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        stop.request();
+    };
+
+    let report = registro::run_once(&profile.paths, &stop, Owner::RunOnce, &before_feeds).unwrap();
+
+    server.join().unwrap();
+    assert_eq!(report.outcome.result, ResultCode::Cancelled);
+    assert_eq!(
+        *closed.lock().unwrap(),
+        [
+            ("POST /auth/login HTTP/1.1".to_string(), true),
+            ("POST /auth/refresh HTTP/1.1".to_string(), true),
+            ("GET /UserItems HTTP/1.1".to_string(), true),
+        ]
     );
 }

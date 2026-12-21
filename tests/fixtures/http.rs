@@ -16,7 +16,7 @@ pub struct Request {
 }
 
 impl Request {
-    fn read(stream: &mut TcpStream) -> Self {
+    pub fn read(stream: &mut TcpStream) -> Self {
         stream
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();

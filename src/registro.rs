@@ -1,3 +1,5 @@
+use std::{cell::Cell, fs};
+
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +12,7 @@ use crate::{
 };
 
 const STATE_FILE: &str = "state.json";
+const PROGRESS_FILE: &str = "progress.json";
 const HOLDINGS_LIMIT: usize = 250;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,8 +114,43 @@ pub struct Running {
     pub steam_stopped: bool,
 }
 
-pub fn running(_paths: &Paths) -> Option<Running> {
-    None
+pub fn running(paths: &Paths) -> Option<Running> {
+    let path = paths.state.join(PROGRESS_FILE);
+    fs::symlink_metadata(&path).ok()?;
+    if !matches!(config::try_run_lock(paths), Err(Error::Busy)) {
+        return None;
+    }
+    let running: Running = config::read_json(&path, Error::Storage).ok()??;
+    (running.done <= running.total && running.total as usize <= HOLDINGS_LIMIT).then_some(running)
+}
+
+struct Tracker<'a> {
+    paths: &'a Paths,
+    running: Cell<Running>,
+    progress: &'a dyn Fn(Progress),
+}
+
+impl Tracker<'_> {
+    fn report(&self, stage: Stage, done: u32, total: u32) {
+        let running = Running {
+            stage,
+            done,
+            total,
+            ..self.running.get()
+        };
+        self.running.set(running);
+        let _ = config::write_json(&self.paths.state.join(PROGRESS_FILE), &running);
+        (self.progress)(Progress { stage, done, total });
+    }
+
+    fn stop_steam(&self, done: u32, total: u32) {
+        self.running.set(Running {
+            steam_stopped: true,
+            ..self.running.get()
+        });
+        let _ = log::steam_stopped(self.paths, done, total);
+        self.report(Stage::Steam, total, total);
+    }
 }
 
 pub fn last(paths: &Paths) -> Result<Option<RunOutcome>, Error> {
@@ -122,15 +160,16 @@ pub fn last(paths: &Paths) -> Result<Option<RunOutcome>, Error> {
 pub fn run_once(
     paths: &Paths,
     stop: &Stop,
-    _owner: Owner,
+    owner: Owner,
     progress: &dyn Fn(Progress),
 ) -> Result<Report, Error> {
-    run(paths, stop, progress, &MarketUrls::LIVE)
+    run(paths, stop, owner, progress, &MarketUrls::LIVE)
 }
 
 fn run(
     paths: &Paths,
     stop: &Stop,
+    owner: Owner,
     progress: &dyn Fn(Progress),
     urls: &MarketUrls<'_>,
 ) -> Result<Report, Error> {
@@ -144,8 +183,23 @@ fn run(
         Session::Uncertain => return Err(Error::Uncertain),
     }
     let previous_success = last(paths)?.and_then(|outcome| outcome.last_saved_at);
+    let now = Timestamp::now();
+    let tracker = Tracker {
+        paths,
+        running: Cell::new(Running {
+            owner,
+            stage: Stage::Session,
+            done: 0,
+            total: 0,
+            started_at: log::whole_seconds(now).unwrap_or(now),
+            steam_stopped: false,
+        }),
+        progress,
+    };
+    tracker.report(Stage::Session, 0, 0);
+    let _ = log::started(paths, owner);
     let mut markets = [MarketStats::EMPTY; 3];
-    let created = record_prices(paths, &settings.api_url, stop, progress, urls, &mut markets);
+    let created = record_prices(paths, &settings.api_url, stop, &tracker, urls, &mut markets);
     let finished_at = Timestamp::now();
     let outcome = match created {
         Ok((registro_id, totals)) => {
@@ -180,6 +234,7 @@ fn run(
     };
     let state_saved = config::write_json(&paths.state.join(STATE_FILE), &outcome).is_ok();
     let logged = log::record(paths, &outcome).is_ok();
+    let _ = fs::remove_file(paths.state.join(PROGRESS_FILE));
     Ok(Report {
         outcome,
         state_saved,
@@ -191,23 +246,21 @@ fn record_prices(
     paths: &Paths,
     base: &str,
     stop: &Stop,
-    progress: &dyn Fn(Progress),
+    tracker: &Tracker<'_>,
     urls: &MarketUrls<'_>,
     markets: &mut [MarketStats; 3],
 ) -> Result<Created, Error> {
-    let mut steam = Steam::new(urls.steam);
-    let report = |stage, done, total| progress(Progress { stage, done, total });
-    report(Stage::Session, 0, 0);
+    let mut steam = Steam::new(urls.steam, urls.pacing);
     let mut api = Api::connect(paths, base, stop)?;
-    report(Stage::Items, 0, 0);
+    tracker.report(Stage::Items, 0, 0);
     let holdings = api.items()?;
     api::check_stop(stop)?;
     if holdings.is_empty() || holdings.len() > HOLDINGS_LIMIT {
         return Err(Error::Holdings);
     }
     let total = holdings.len() as u32;
-    report(Stage::CsFloat, 0, 0);
-    report(Stage::Buff, 0, 0);
+    tracker.report(Stage::CsFloat, 0, 0);
+    tracker.report(Stage::Buff, 0, 0);
     let feeds = Feeds::fetch(urls, stop)?;
     let [steam_stats, cs_float_stats, buff_stats] = markets;
     [cs_float_stats.warnings, buff_stats.warnings] = feeds.warnings;
@@ -224,18 +277,25 @@ fn record_prices(
             precio_buff: buff,
         });
     }
-    report(Stage::CsFloat, total, total);
-    report(Stage::Buff, total, total);
-    report(Stage::Steam, 0, total);
+    tracker.report(Stage::CsFloat, total, total);
+    tracker.report(Stage::Buff, total, total);
+    tracker.report(Stage::Steam, 0, total);
     for (index, (holding, price)) in holdings.iter().zip(&mut prices).enumerate() {
+        let done = index as u32;
+        if steam.cut_off() {
+            steam_stats.missing += total - done;
+            steam_stats.warnings += 1;
+            tracker.stop_steam(done, total);
+            break;
+        }
         let quote = steam.price(&holding.market_hash_name, stop)?;
         steam_stats.count(quote.eur.is_some());
         steam_stats.warnings += u32::from(quote.warning);
         price.precio_steam = quote.eur;
-        report(Stage::Steam, index as u32 + 1, total);
+        tracker.report(Stage::Steam, done + 1, total);
     }
     api::check_stop(stop)?;
-    report(Stage::Saving, 0, 0);
+    tracker.report(Stage::Saving, 0, 0);
     api.create(&prices)
 }
 
@@ -248,13 +308,20 @@ mod test_profile;
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, thread, time::Duration};
+    use std::{
+        cell::RefCell,
+        fs,
+        sync::{Arc, Mutex},
+        thread,
+        time::{Duration, Instant},
+    };
 
     use serde_json::{Value, json};
 
     use super::test_http::{Server, reply};
     use super::test_profile::Profile;
     use super::*;
+    use crate::prices::Pacing;
 
     const ITEM: &str = r#"[{"userItemId":18,"itemId":42,"marketHashName":"AK + á","cantidad":2,"precioMedioCompra":null}]"#;
 
@@ -268,6 +335,7 @@ mod tests {
             rate,
             cs_float,
             buff,
+            pacing: Pacing::LIVE,
         }
     }
 
@@ -319,6 +387,7 @@ mod tests {
         let report = run(
             &profile.paths,
             &Stop::default(),
+            Owner::Tui,
             &|_| {},
             &markets(&locations),
         )
@@ -407,12 +476,18 @@ mod tests {
         let locations = setup(&server);
         let markets = markets(&locations);
 
-        let saved = run(&profile.paths, &stop, &|_| {}, &markets)
+        let saved = run(&profile.paths, &stop, Owner::Tui, &|_| {}, &markets)
             .unwrap()
             .outcome;
-        let failed = run(&profile.paths, &Stop::default(), &|_| {}, &markets)
-            .unwrap()
-            .outcome;
+        let failed = run(
+            &profile.paths,
+            &Stop::default(),
+            Owner::Tui,
+            &|_| {},
+            &markets,
+        )
+        .unwrap()
+        .outcome;
 
         assert!(stop.requested());
         assert_eq!(saved.result, ResultCode::Partial);
@@ -450,6 +525,7 @@ mod tests {
         let outcome = run(
             &profile.paths,
             &Stop::default(),
+            Owner::Tui,
             &|_| {},
             &markets(&locations),
         )
@@ -461,6 +537,14 @@ mod tests {
         assert_eq!(outcome.registro_id, None);
         assert_eq!(outcome.markets.map(|market| market.total_cents), [None; 3]);
         assert_eq!(server.request_count(), 8);
+        assert!(!profile.paths.state.join(PROGRESS_FILE).exists());
+    }
+
+    fn portfolio(count: usize) -> String {
+        let holdings: Vec<Value> = (0..count)
+            .map(|id| json!({"itemId": id, "marketHashName": format!("item {id}")}))
+            .collect();
+        Value::from(holdings).to_string()
     }
 
     fn holdings_run(holdings: String) -> (RunOutcome, usize) {
@@ -484,6 +568,7 @@ mod tests {
         let report = run(
             &profile.paths,
             &Stop::default(),
+            Owner::Tui,
             &|_| {},
             &markets(&locations),
         );
@@ -503,11 +588,7 @@ mod tests {
 
     #[test]
     fn more_than_250_holdings_fail_clearly_without_prices() {
-        let holdings: Vec<Value> = (0..=HOLDINGS_LIMIT)
-            .map(|id| json!({"itemId": id, "marketHashName": format!("item {id}")}))
-            .collect();
-
-        let (outcome, requests) = holdings_run(Value::from(holdings).to_string());
+        let (outcome, requests) = holdings_run(portfolio(HOLDINGS_LIMIT + 1));
 
         assert_eq!(outcome.error, Some(Error::Holdings));
         assert_eq!(outcome.markets, [MarketStats::EMPTY; 3]);
@@ -536,6 +617,7 @@ mod tests {
         let outcome = run(
             &profile.paths,
             &Stop::default(),
+            Owner::Tui,
             &|_| {},
             &markets(&locations),
         )
@@ -573,14 +655,407 @@ mod tests {
             }
         };
 
-        let outcome = run(&profile.paths, &stop, &progress, &markets(&locations))
-            .unwrap()
-            .outcome;
+        let outcome = run(
+            &profile.paths,
+            &stop,
+            Owner::Tui,
+            &progress,
+            &markets(&locations),
+        )
+        .unwrap()
+        .outcome;
 
         assert_eq!(outcome.result, ResultCode::Cancelled);
         assert_eq!(outcome.error, Some(Error::Cancelled));
         assert_eq!(outcome.markets[0], MarketStats::EMPTY);
         assert_eq!(last(&profile.paths), Ok(Some(outcome)));
         assert_eq!(server.request_count(), 6);
+    }
+
+    const FAST: Pacing = Pacing {
+        interval: Duration::from_millis(1),
+        rate_delay: Duration::from_millis(1),
+        retry_delay: Duration::from_millis(1),
+    };
+    const STEAM_ITEM: &str = "GET /steam?country=ES&currency=3&appid=730&market_hash_name=item%20";
+
+    #[derive(Debug, Clone, Copy)]
+    enum Item {
+        Rejected,
+        Recovered,
+        Priced,
+        Failing,
+        Dropped,
+        Mixed,
+    }
+
+    impl Item {
+        fn answer(self, attempt: usize) -> Option<String> {
+            let rejected = reply(429, "null");
+            let priced = reply(200, r#"{"lowest_price":"1,00€"}"#);
+            match self {
+                Self::Rejected => Some(rejected),
+                Self::Recovered => Some(if attempt < 3 { rejected } else { priced }),
+                Self::Priced => Some(priced),
+                Self::Failing => Some(reply(500, "null")),
+                Self::Dropped => None,
+                Self::Mixed => (attempt == 0).then_some(rejected),
+            }
+        }
+    }
+
+    fn scripted(items: &[Item]) -> impl FnMut(usize, usize) -> Option<String> + Send + 'static {
+        let items = items.to_vec();
+        move |item, attempt| items[item].answer(attempt)
+    }
+
+    struct SteamRun {
+        report: Report,
+        queried: Vec<usize>,
+        submitted: Value,
+    }
+
+    fn steam_run(
+        profile: &Profile,
+        count: usize,
+        pacing: Pacing,
+        stop: &Stop,
+        progress: &dyn Fn(Progress),
+        mut answer: impl FnMut(usize, usize) -> Option<String> + Send + 'static,
+    ) -> SteamRun {
+        let queried = Arc::new(Mutex::new(Vec::new()));
+        let submitted = Arc::new(Mutex::new(Value::Null));
+        let (seen, body) = (Arc::clone(&queried), Arc::clone(&submitted));
+        let server = Server::start(move |request| {
+            if let Some(item) = request
+                .line
+                .strip_prefix(STEAM_ITEM)
+                .and_then(|rest| rest.split_once(' '))
+                .and_then(|(item, _)| item.parse::<usize>().ok())
+            {
+                let mut seen = seen.lock().unwrap();
+                let attempt = seen.iter().filter(|&&earlier| earlier == item).count();
+                seen.push(item);
+                return answer(item, attempt);
+            }
+            Some(match request.line.as_str() {
+                "POST /auth/login HTTP/1.1" => tokens("initial", "refresh-0"),
+                "POST /auth/refresh HTTP/1.1" => tokens("access", "refresh-1"),
+                "GET /UserItems HTTP/1.1" => reply(200, &portfolio(count)),
+                "GET /rate HTTP/1.1" => reply(200, r#"{"data":{"eur":0.92}}"#),
+                "GET /csfloat HTTP/1.1" => reply(200, "[]"),
+                "GET /buff HTTP/1.1" => reply(200, "{}"),
+                "POST /Registros HTTP/1.1" => {
+                    *body.lock().unwrap() = serde_json::from_slice(&request.body).unwrap();
+                    reply(
+                        201,
+                        r#"{"registroId":7,"totalSteam":null,"totalCsFloat":null,"totalBuff":null}"#,
+                    )
+                }
+                _ => panic!("unexpected local request"),
+            })
+        });
+        api::login(&profile.paths, &server.base, "name", "password").unwrap();
+        let locations = setup(&server);
+        let urls = MarketUrls {
+            pacing,
+            ..markets(&locations)
+        };
+
+        let report = run(&profile.paths, stop, Owner::Service, progress, &urls).unwrap();
+
+        let queried = queried.lock().unwrap().clone();
+        let submitted = submitted.lock().unwrap().clone();
+        SteamRun {
+            report,
+            queried,
+            submitted,
+        }
+    }
+
+    fn attempts(queried: &[usize], count: usize) -> Vec<usize> {
+        (0..count)
+            .map(|item| queried.iter().filter(|&&seen| seen == item).count())
+            .collect()
+    }
+
+    fn steam_stats(priced: u32, missing: u32, warnings: u32) -> MarketStats {
+        MarketStats {
+            priced,
+            missing,
+            warnings,
+            total_cents: None,
+        }
+    }
+
+    #[test]
+    fn two_fully_rejected_items_stop_steam_and_still_save_a_partial_registro() {
+        let profile = Profile::new();
+        let paths = profile.paths.clone();
+        let seen = RefCell::new(Vec::new());
+        let progress = |event: Progress| {
+            let file = paths.state.join(PROGRESS_FILE);
+            let written: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            let mut keys: Vec<&str> = written
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            keys.sort_unstable();
+            assert_eq!(
+                keys,
+                [
+                    "done",
+                    "owner",
+                    "stage",
+                    "started_at",
+                    "steam_stopped",
+                    "total"
+                ]
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(
+                    fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
+            let current = running(&paths).unwrap();
+            assert_eq!(serde_json::from_value::<Running>(written).unwrap(), current);
+            assert_eq!(current.owner, Owner::Service);
+            assert_eq!(
+                (current.stage, current.done, current.total),
+                (event.stage, event.done, event.total)
+            );
+            assert_eq!(current.started_at.subsec_nanosecond(), 0);
+            assert!(current.started_at <= Timestamp::now());
+            seen.borrow_mut().push(current);
+        };
+
+        let steam = steam_run(
+            &profile,
+            5,
+            FAST,
+            &Stop::default(),
+            &progress,
+            scripted(&[Item::Rejected; 5]),
+        );
+
+        assert_eq!(steam.queried, [0, 0, 0, 0, 1, 1, 1, 1]);
+        let outcome = steam.report.outcome;
+        assert_eq!(outcome.result, ResultCode::Partial);
+        assert_eq!(outcome.error, None);
+        assert_eq!(outcome.registro_id, Some(7));
+        assert_eq!(outcome.markets[0], steam_stats(0, 5, 3));
+        let precios = steam.submitted["precios"].as_array().unwrap();
+        assert_eq!(precios.len(), 5);
+        assert!(precios.iter().all(|price| price["precioSteam"].is_null()));
+        assert!(steam.report.state_saved);
+        assert_eq!(last(&profile.paths), Ok(Some(outcome)));
+        assert!(!profile.paths.state.join(PROGRESS_FILE).exists());
+        assert_eq!(running(&profile.paths), None);
+        let seen = seen.into_inner();
+        assert!(
+            seen.iter()
+                .all(|event| event.started_at == seen[0].started_at)
+        );
+        let steam_events: Vec<_> = seen
+            .iter()
+            .filter(|event| event.stage == Stage::Steam)
+            .map(|event| (event.done, event.total, event.steam_stopped))
+            .collect();
+        assert_eq!(
+            steam_events,
+            [(0, 5, false), (1, 5, false), (2, 5, false), (5, 5, true)]
+        );
+        assert_eq!(
+            seen.last().map(|event| (event.stage, event.steam_stopped)),
+            Some((Stage::Saving, true))
+        );
+        #[cfg(windows)]
+        {
+            let log = fs::read_to_string(profile.paths.state.join("service.log")).unwrap();
+            let lines: Vec<Value> = log
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(lines.len(), 3);
+            assert_eq!(lines[0]["event"], "started");
+            assert_eq!(lines[0]["owner"], "service");
+            assert_eq!(lines[0].as_object().unwrap().len(), 3);
+            assert_eq!(lines[1]["event"], "steam_stopped");
+            assert_eq!(
+                (lines[1]["done"].as_u64(), lines[1]["total"].as_u64()),
+                (Some(2), Some(5))
+            );
+            assert_eq!(lines[1].as_object().unwrap().len(), 4);
+            assert_eq!(lines[2]["result"], "partial");
+            for line in &lines[..2] {
+                let at: Timestamp = line["at"].as_str().unwrap().parse().unwrap();
+                assert_eq!(at.subsec_nanosecond(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn answering_items_between_rejections_keep_steam_running() {
+        let profile = Profile::new();
+        let script = [
+            Item::Rejected,
+            Item::Recovered,
+            Item::Rejected,
+            Item::Failing,
+            Item::Rejected,
+            Item::Priced,
+        ];
+
+        let steam = steam_run(
+            &profile,
+            script.len(),
+            FAST,
+            &Stop::default(),
+            &|_| {},
+            scripted(&script),
+        );
+
+        assert_eq!(attempts(&steam.queried, script.len()), [4, 4, 4, 3, 4, 1]);
+        assert_eq!(steam.report.outcome.result, ResultCode::Partial);
+        assert_eq!(steam.report.outcome.markets[0], steam_stats(2, 4, 4));
+        let steam_prices: Vec<String> = steam.submitted["precios"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|price| price["precioSteam"].to_string())
+            .collect();
+        assert_eq!(
+            steam_prices,
+            ["null", "1.00", "null", "null", "null", "1.00"]
+        );
+    }
+
+    #[test]
+    fn network_failures_neither_reset_nor_advance_the_cutoff() {
+        let profile = Profile::new();
+        let script = [
+            Item::Rejected,
+            Item::Dropped,
+            Item::Priced,
+            Item::Rejected,
+            Item::Mixed,
+            Item::Priced,
+        ];
+
+        let steam = steam_run(
+            &profile,
+            script.len(),
+            FAST,
+            &Stop::default(),
+            &|_| {},
+            scripted(&script),
+        );
+
+        assert_eq!(attempts(&steam.queried, script.len()), [4, 3, 1, 4, 4, 1]);
+        assert_eq!(steam.report.outcome.markets[0], steam_stats(2, 4, 4));
+
+        let profile = Profile::new();
+        let script = [
+            Item::Rejected,
+            Item::Dropped,
+            Item::Rejected,
+            Item::Priced,
+            Item::Priced,
+        ];
+
+        let steam = steam_run(
+            &profile,
+            script.len(),
+            FAST,
+            &Stop::default(),
+            &|_| {},
+            scripted(&script),
+        );
+
+        assert_eq!(attempts(&steam.queried, script.len()), [4, 3, 4, 0, 0]);
+        assert_eq!(steam.report.outcome.result, ResultCode::Partial);
+        assert_eq!(steam.report.outcome.markets[0], steam_stats(0, 5, 4));
+    }
+
+    #[test]
+    fn stop_interrupts_the_production_wait_after_a_429() {
+        let profile = Profile::new();
+        let stop = Stop::default();
+        let requester = stop.clone();
+        let started = Instant::now();
+
+        let steam = steam_run(&profile, 3, Pacing::LIVE, &stop, &|_| {}, move |_, _| {
+            let requester = requester.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(500));
+                requester.request();
+            });
+            Some(reply(429, "null"))
+        });
+
+        let elapsed = started.elapsed();
+        assert_eq!(steam.report.outcome.result, ResultCode::Cancelled);
+        assert_eq!(steam.report.outcome.error, Some(Error::Cancelled));
+        assert_eq!(steam.queried, [0]);
+        assert_eq!(steam.submitted, Value::Null);
+        assert!(elapsed < Duration::from_secs(15), "{elapsed:?}");
+        assert!(!profile.paths.state.join(PROGRESS_FILE).exists());
+    }
+
+    #[test]
+    fn running_reports_only_a_valid_file_whose_writer_holds_the_run_lock() {
+        let profile = Profile::new();
+        let paths = &profile.paths;
+        let file = paths.state.join(PROGRESS_FILE);
+        let progress = |done: u32, total: u32| {
+            format!(
+                r#"{{"owner":"service","stage":"steam","done":{done},"total":{total},"started_at":"2026-12-21T09:00:00Z","steam_stopped":false}}"#
+            )
+        };
+        let write = |text: &str| config::atomic_write(&file, text.as_bytes()).unwrap();
+
+        assert_eq!(running(paths), None);
+        write(&progress(3, 28));
+        assert_eq!(running(paths), None);
+        assert!(file.exists());
+
+        let held = config::try_run_lock(paths).unwrap();
+        assert_eq!(
+            running(paths),
+            Some(Running {
+                owner: Owner::Service,
+                stage: Stage::Steam,
+                done: 3,
+                total: 28,
+                started_at: "2026-12-21T09:00:00Z".parse().unwrap(),
+                steam_stopped: false,
+            })
+        );
+        write(&progress(250, 250));
+        assert!(running(paths).is_some());
+        for invalid in [
+            "{".to_string(),
+            progress(29, 28),
+            progress(0, 251),
+            progress(3, 28).replace("}", r#","extra":1}"#),
+            progress(3, 28).replace("service", "daemon"),
+            progress(3, 28).replace(r#","steam_stopped":false"#, ""),
+        ] {
+            write(&invalid);
+            assert_eq!(running(paths), None, "{invalid}");
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            write(&progress(3, 28));
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(running(paths), None);
+        }
+        drop(held);
     }
 }

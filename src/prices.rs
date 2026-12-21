@@ -21,12 +21,29 @@ const FEED_TIMEOUT: Duration = Duration::from_secs(30);
 const STEAM_TIMEOUT: Duration = Duration::from_secs(15);
 const FEED_LIMIT: u64 = 32 * 1024 * 1024;
 const ENTRY_LIMIT: usize = 200_000;
+const STEAM_CUTOFF: u32 = 2;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Pacing {
+    pub(crate) interval: Duration,
+    pub(crate) rate_delay: Duration,
+    pub(crate) retry_delay: Duration,
+}
+
+impl Pacing {
+    pub(crate) const LIVE: Self = Self {
+        interval: STEAM_INTERVAL,
+        rate_delay: STEAM_RATE_DELAY,
+        retry_delay: RETRY_DELAY,
+    };
+}
 
 pub(crate) struct MarketUrls<'a> {
     pub(crate) steam: &'a str,
     pub(crate) rate: &'a str,
     pub(crate) cs_float: &'a str,
     pub(crate) buff: &'a str,
+    pub(crate) pacing: Pacing,
 }
 
 impl MarketUrls<'static> {
@@ -35,6 +52,7 @@ impl MarketUrls<'static> {
         rate: "https://csfloat.com/api/v1/meta/exchange-rates",
         cs_float: "https://csfloat.com/api/v1/listings/price-list",
         buff: "https://prices.csgotrader.app/latest/buff163.json",
+        pacing: Pacing::LIVE,
     };
 }
 
@@ -66,6 +84,24 @@ fn wait(stop: &Stop, duration: Duration) -> Result<(), Error> {
     Ok(())
 }
 
+enum Reply {
+    Answered,
+    Rejected,
+    Neutral,
+}
+
+impl Reply {
+    fn of(answered: bool, failures: u32) -> Self {
+        if answered {
+            Self::Answered
+        } else if failures == 0 {
+            Self::Rejected
+        } else {
+            Self::Neutral
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SteamPrice {
     pub(crate) eur: Option<Decimal>,
@@ -81,17 +117,25 @@ impl SteamPrice {
 
 pub(crate) struct Steam<'a> {
     url: &'a str,
+    pacing: Pacing,
     agent: ureq::Agent,
     last_start: Instant,
+    rejected: u32,
 }
 
 impl<'a> Steam<'a> {
-    pub(crate) fn new(url: &'a str) -> Self {
+    pub(crate) fn new(url: &'a str, pacing: Pacing) -> Self {
         Self {
             url,
+            pacing,
             agent: api::agent(STEAM_TIMEOUT, true),
             last_start: Instant::now(),
+            rejected: 0,
         }
+    }
+
+    pub(crate) fn cut_off(&self) -> bool {
+        self.rejected >= STEAM_CUTOFF
     }
 
     fn send(
@@ -108,7 +152,9 @@ impl<'a> Steam<'a> {
             .query("market_hash_name", name);
         wait(
             stop,
-            STEAM_INTERVAL.saturating_sub(self.last_start.elapsed()),
+            self.pacing
+                .interval
+                .saturating_sub(self.last_start.elapsed()),
         )
         .map_err(|_| FetchError::Cancelled)?;
         check_stop(stop).map_err(|_| FetchError::Cancelled)?;
@@ -125,28 +171,40 @@ impl<'a> Steam<'a> {
     }
 
     pub(crate) fn price(&mut self, name: &str, stop: &Stop) -> Result<SteamPrice, Error> {
+        let (price, reply) = self.attempts(name, stop)?;
+        self.rejected = match reply {
+            Reply::Answered => 0,
+            Reply::Rejected => self.rejected + 1,
+            Reply::Neutral => self.rejected,
+        };
+        Ok(price)
+    }
+
+    fn attempts(&mut self, name: &str, stop: &Stop) -> Result<(SteamPrice, Reply), Error> {
         let mut rate_waits = 0;
         let mut failures = 0;
+        let mut answered = false;
         loop {
             let result = self.fetch(name, stop);
             check_stop(stop)?;
             match result {
-                Ok(body) => return Ok(parse_steam(&body)),
+                Ok(body) => return Ok((parse_steam(&body), Reply::Answered)),
                 Err(FetchError::Cancelled) => return Err(Error::Cancelled),
-                Err(FetchError::Invalid) => return Ok(SteamPrice::MISSING),
+                Err(FetchError::Invalid) => return Ok((SteamPrice::MISSING, Reply::Answered)),
                 Err(FetchError::Status(429)) => {
                     if rate_waits == 3 {
-                        return Ok(SteamPrice::MISSING);
+                        return Ok((SteamPrice::MISSING, Reply::of(answered, failures)));
                     }
                     rate_waits += 1;
-                    wait(stop, STEAM_RATE_DELAY)?;
+                    wait(stop, self.pacing.rate_delay)?;
                 }
-                Err(FetchError::Status(_) | FetchError::Network) => {
+                Err(error @ (FetchError::Status(_) | FetchError::Network)) => {
+                    answered |= error != FetchError::Network;
                     failures += 1;
                     if failures == 3 {
-                        return Ok(SteamPrice::MISSING);
+                        return Ok((SteamPrice::MISSING, Reply::of(answered, failures)));
                     }
-                    wait(stop, RETRY_DELAY)?;
+                    wait(stop, self.pacing.retry_delay)?;
                 }
             }
         }
@@ -574,7 +632,7 @@ mod tests {
     fn live_steam() {
         install_live_tls();
         let stop = Stop::default();
-        let mut steam = Steam::new(MarketUrls::LIVE.steam);
+        let mut steam = Steam::new(MarketUrls::LIVE.steam, Pacing::LIVE);
         let mut successful = 0;
         for (index, item) in [
             "AK-47 | Redline (Field-Tested)",

@@ -3,7 +3,7 @@ use serde::Serialize;
 
 use crate::{
     config::{Error, Paths},
-    registro::{ResultCode, RunOutcome},
+    registro::{Owner, ResultCode, RunOutcome},
 };
 
 const MARKETS: [&str; 3] = ["steam", "cs_float", "buff"];
@@ -22,6 +22,20 @@ struct Failure {
     error: Error,
 }
 
+#[derive(Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+enum Event {
+    Started { owner: Owner },
+    SteamStopped { done: u32, total: u32 },
+}
+
+#[derive(Serialize)]
+struct EventLine {
+    at: Timestamp,
+    #[serde(flatten)]
+    event: Event,
+}
+
 pub(crate) fn record(paths: &Paths, outcome: &RunOutcome) -> Result<(), Error> {
     let line = attempt_line(outcome)?;
     write(paths, &line, outcome.result == ResultCode::Saved)
@@ -32,6 +46,20 @@ pub(crate) fn failure(paths: &Paths, error: Error) -> Result<(), Error> {
     #[cfg(windows)]
     let _lock = crate::config::try_run_lock(paths)?;
     write(paths, &line, false)
+}
+
+pub(crate) fn started(paths: &Paths, owner: Owner) -> Result<(), Error> {
+    let line = event_line(Timestamp::now(), Event::Started { owner })?;
+    write(paths, &line, true)
+}
+
+pub(crate) fn steam_stopped(paths: &Paths, done: u32, total: u32) -> Result<(), Error> {
+    let line = event_line(Timestamp::now(), Event::SteamStopped { done, total })?;
+    write(paths, &line, false)
+}
+
+pub(crate) fn whole_seconds(at: Timestamp) -> Result<Timestamp, Error> {
+    Timestamp::from_second(at.as_second()).map_err(|_| Error::Time)
 }
 
 fn attempt_line(outcome: &RunOutcome) -> Result<String, Error> {
@@ -51,8 +79,13 @@ fn attempt_line(outcome: &RunOutcome) -> Result<String, Error> {
 }
 
 fn failure_line(now: Timestamp, error: Error) -> Result<String, Error> {
-    let at = Timestamp::from_second(now.as_second()).map_err(|_| Error::Time)?;
+    let at = whole_seconds(now)?;
     serde_json::to_string(&Failure { at, error }).map_err(|_| Error::Storage)
+}
+
+fn event_line(now: Timestamp, event: Event) -> Result<String, Error> {
+    let at = whole_seconds(now)?;
+    serde_json::to_string(&EventLine { at, event }).map_err(|_| Error::Storage)
 }
 
 #[cfg(unix)]
@@ -151,10 +184,10 @@ fn append(paths: &Paths, line: &str, limit: u64) -> Result<(), Error> {
 mod tests {
     use jiff::Timestamp;
 
-    use super::{attempt_line, failure_line};
+    use super::{Event, attempt_line, event_line, failure_line};
     use crate::{
         config::Error,
-        registro::{MarketStats, ResultCode, RunOutcome},
+        registro::{MarketStats, Owner, ResultCode, RunOutcome},
     };
 
     fn stats(missing: u32, warnings: u32) -> MarketStats {
@@ -207,6 +240,36 @@ mod tests {
         assert_eq!(
             failure_line(now, Error::Storage).unwrap(),
             r#"{"at":"2026-12-21T09:00:00Z","error":"storage"}"#
+        );
+    }
+
+    #[test]
+    fn progress_events_use_whole_seconds_and_counters_only() {
+        let now: Timestamp = "2026-12-21T09:07:10.999Z".parse().unwrap();
+
+        assert_eq!(
+            event_line(
+                now,
+                Event::Started {
+                    owner: Owner::Service
+                }
+            )
+            .unwrap(),
+            r#"{"at":"2026-12-21T09:07:10Z","event":"started","owner":"service"}"#
+        );
+        assert_eq!(
+            event_line(
+                now,
+                Event::Started {
+                    owner: Owner::RunOnce
+                }
+            )
+            .unwrap(),
+            r#"{"at":"2026-12-21T09:07:10Z","event":"started","owner":"run_once"}"#
+        );
+        assert_eq!(
+            event_line(now, Event::SteamStopped { done: 2, total: 28 }).unwrap(),
+            r#"{"at":"2026-12-21T09:07:10Z","event":"steam_stopped","done":2,"total":28}"#
         );
     }
 

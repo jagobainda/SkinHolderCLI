@@ -199,12 +199,16 @@ pub(crate) fn agent(timeout: Duration, steam: bool) -> Agent {
     config.build().into()
 }
 
+fn unpooled(config: ConfigBuilder<AgentScope>) -> Agent {
+    config.max_idle_connections(0).build().into()
+}
+
 fn auth_agent() -> Agent {
-    agent_config(AUTH_TIMEOUT)
-        .timeout_resolve(Some(AUTH_PHASE_TIMEOUT))
-        .timeout_connect(Some(AUTH_PHASE_TIMEOUT))
-        .build()
-        .into()
+    unpooled(
+        agent_config(AUTH_TIMEOUT)
+            .timeout_resolve(Some(AUTH_PHASE_TIMEOUT))
+            .timeout_connect(Some(AUTH_PHASE_TIMEOUT)),
+    )
 }
 
 pub(crate) fn clear_secret(secret: &mut String) {
@@ -331,7 +335,7 @@ impl<'a> Api<'a> {
             base,
             stop,
             auth: auth_agent(),
-            protected: agent(API_TIMEOUT, false),
+            protected: unpooled(agent_config(API_TIMEOUT)),
             access: String::new(),
         };
         api.renew()?;
