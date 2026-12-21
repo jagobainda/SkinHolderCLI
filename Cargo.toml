@@ -1,0 +1,31 @@
+[package]
+name = "skinholder-cli"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.95"
+description = "SkinHolder price recorder CLI and service"
+publish = false
+
+[dependencies]
+ctrlc = { version = "3.5.4", features = ["termination"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std", "serde", "tzdb-bundle-always"] }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+rust_decimal = { version = "1.43.0", default-features = false, features = ["std", "serde-with-arbitrary-precision"] }
+rustls = { version = "0.23.49", default-features = false, features = ["std", "ring", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "brotli"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8.1"
+
+[lints.rust]
+unsafe_code = "forbid"
+warnings = "deny"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
