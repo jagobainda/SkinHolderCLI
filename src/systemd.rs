@@ -6,7 +6,7 @@ use std::{
         fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
         process::CommandExt,
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Command,
 };
 
@@ -24,6 +24,8 @@ const NEEDS_SUDO_USER: &str = "no se encontró una cuenta distinta de root que h
 const UNSAFE_EXECUTABLE: &str = "el ejecutable debe estar en una ruta de root sin escritura para otros usuarios, por ejemplo /usr/local/bin";
 const FOREIGN_UNIT: &str =
     "ya existe otra unidad skinholder-cli.service: desinstálala antes de instalar";
+const PARENT_IN_XDG: &str = "las rutas de configuración y estado no pueden contener ..: revisa XDG_CONFIG_HOME, XDG_STATE_HOME y HOME";
+const UNSAFE_DIRS: &str = "los directorios skinholder-cli de configuración y estado deben ser directorios reales de la cuenta del servicio con permisos 0700";
 
 #[derive(Debug, PartialEq, Eq)]
 struct Account {
@@ -62,7 +64,9 @@ pub(crate) fn install() -> Result<(), Error> {
     if foreign || current.as_ref().is_some_and(|current| *current != text) {
         return Err(explain(FOREIGN_UNIT));
     }
-    create_dirs(&account, &roots.map(|root| root.join(APP_DIR)))?;
+    let dirs = roots.map(|root| root.join(APP_DIR));
+    create_dirs(&account, &dirs)?;
+    check_dirs(account.uid, &dirs)?;
     if current.is_none() {
         write_unit(&text)?;
     }
@@ -117,8 +121,11 @@ fn installer() -> Result<Account, Error> {
     let (Ok(name), Ok(uid)) = (env::var("SUDO_USER"), env::var("SUDO_UID")) else {
         return Err(explain(NEEDS_SUDO_USER));
     };
-    let output = Command::new("getent")
-        .args(["passwd", &name])
+    if !valid_name(&name) {
+        return Err(explain(NEEDS_SUDO_USER));
+    }
+    let output = Command::new(config::GETENT)
+        .args(["passwd", "--", &name])
         .output()
         .map_err(|_| Error::Service)?;
     if !output.status.success() {
@@ -133,18 +140,22 @@ fn parse_account(entry: &str, name: &str, uid: &str) -> Option<Account> {
     let [entry_name, _, entry_uid, gid, _, home, _] = fields[..] else {
         return None;
     };
-    let valid_name = !name.starts_with('-')
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
     let account = Account {
         name: name.to_string(),
         uid: entry_uid.parse().ok()?,
         gid: gid.parse().ok()?,
         home: PathBuf::from(home),
     };
-    let matches = valid_name && entry_name == name && entry_uid == uid;
+    let matches = entry_name == name && entry_uid == uid;
     (matches && account.uid != 0 && account.home.is_absolute()).then_some(account)
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
 fn xdg_root(variable: &str) -> Option<PathBuf> {
@@ -167,6 +178,12 @@ fn executable() -> Result<PathBuf, Error> {
 }
 
 fn unit_text(account: &Account, roots: &[PathBuf; 2], executable: &Path) -> Result<String, Error> {
+    if roots
+        .iter()
+        .any(|root| root.components().any(|part| part == Component::ParentDir))
+    {
+        return Err(explain(PARENT_IN_XDG));
+    }
     let [config_root, state_root] = roots;
     let home = quote(&format!("HOME={}", text(&account.home)?))?;
     let config_home = quote(&format!("XDG_CONFIG_HOME={}", text(config_root)?))?;
@@ -251,6 +268,16 @@ fn create_dirs(account: &Account, dirs: &[PathBuf; 2]) -> Result<(), Error> {
     }
 }
 
+fn check_dirs(uid: u32, dirs: &[PathBuf; 2]) -> Result<(), Error> {
+    for dir in dirs {
+        let metadata = fs::symlink_metadata(dir).map_err(|_| Error::Storage)?;
+        if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o7077 != 0 {
+            return Err(explain(UNSAFE_DIRS));
+        }
+    }
+    Ok(())
+}
+
 fn show() -> Result<Unit, Error> {
     let output = Command::new("systemctl")
         .args([
@@ -295,9 +322,17 @@ fn systemctl(args: &[&str]) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::{
+        env,
+        fs::{self, DirBuilder},
+        os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink},
+        path::{Path, PathBuf},
+        process,
+    };
 
-    use super::{Account, ServiceState, parse_account, quote, state, unit_text};
+    use super::{
+        Account, ServiceState, check_dirs, parse_account, quote, state, unit_text, valid_name,
+    };
 
     fn account() -> Account {
         Account {
@@ -323,11 +358,65 @@ mod tests {
             parse_account("bad:x:1001:118::relative:/bin/sh", "bad", "1001"),
             None
         );
-        assert_eq!(
-            parse_account("-x:x:1001:118::/home/x:/bin/sh", "-x", "1001"),
-            None
-        );
         assert_eq!(parse_account("runner:x:1001", "runner", "1001"), None);
+    }
+
+    #[test]
+    fn sudo_user_must_be_a_plain_non_empty_name_before_getent() {
+        for name in ["runner", "a.b-c_1"] {
+            assert!(valid_name(name), "{name}");
+        }
+        for name in ["", "-s", "-x", "a b", "a:b", "a/b", "ñ"] {
+            assert!(!valid_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn unit_rejects_parent_components() {
+        let executable = Path::new("/usr/local/bin/skinholder-cli");
+        for roots in [
+            [
+                PathBuf::from("/home/runner/a/../config"),
+                PathBuf::from("/home/runner/.local/state"),
+            ],
+            [
+                PathBuf::from("/home/runner/.config"),
+                PathBuf::from("/home/runner/state/.."),
+            ],
+        ] {
+            assert!(
+                unit_text(&account(), &roots, executable).is_err(),
+                "{roots:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn created_directories_must_be_private_real_directories_of_the_account() {
+        let root = env::temp_dir().join(format!("skinholder-systemd-{}", process::id()));
+        let private = root.join("private");
+        let open = root.join("open");
+        let link = root.join("link");
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&private)
+            .unwrap();
+        DirBuilder::new().mode(0o700).create(&open).unwrap();
+        fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&private, &link).unwrap();
+        let uid = fs::metadata(&private).unwrap().uid();
+
+        let accepted = check_dirs(uid, &[private.clone(), private.clone()]);
+        let foreign = check_dirs(uid + 1, &[private.clone(), private.clone()]);
+        let readable = check_dirs(uid, &[private.clone(), open]);
+        let symlinked = check_dirs(uid, &[link, private]);
+        fs::remove_dir_all(&root).unwrap();
+
+        assert!(accepted.is_ok());
+        assert!(foreign.is_err());
+        assert!(readable.is_err());
+        assert!(symlinked.is_err());
     }
 
     #[test]

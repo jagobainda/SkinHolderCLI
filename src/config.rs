@@ -11,6 +11,8 @@ use ureq::http::Uri;
 
 pub const HOURS: [u8; 8] = [1, 4, 7, 10, 13, 16, 19, 22];
 
+#[cfg(target_os = "linux")]
+pub(crate) const GETENT: &str = "/usr/bin/getent";
 const DEFAULT_API_URL: &str = "https://shapi.jagoba.dev";
 const MAX_FILE_BYTES: usize = 64 * 1024;
 const SETTINGS_FILE: &str = "settings.json";
@@ -376,7 +378,7 @@ mod platform {
     }
 
     fn effective_home(uid: u32) -> Result<PathBuf, Error> {
-        let output = process::Command::new("/usr/bin/getent")
+        let output = process::Command::new(GETENT)
             .args(["passwd", &uid.to_string()])
             .output()
             .map_err(|_| Error::Storage)?;
