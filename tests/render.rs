@@ -561,6 +561,36 @@ fn result_overlay_renders_all_outcomes_totals_and_write_warnings() {
 }
 
 #[test]
+fn result_overlay_warns_about_a_missing_receipt_with_the_other_warnings() {
+    let snapshot = base_snapshot();
+    let report = Report {
+        outcome: RunOutcome {
+            registro_id: None,
+            ..sample_outcome(ResultCode::Saved)
+        },
+        state_saved: false,
+        logged: false,
+    };
+    let view = View {
+        snapshot: &snapshot,
+        screen: Screen::Result(&report),
+        error: None,
+        colors: ColorMode::TrueColor,
+    };
+
+    assert_contains(
+        &text(&render(&view, (100, 50))),
+        &[
+            "Guardado",
+            "Aviso: registro creado sin recibo de la API",
+            "Aviso: estado local no guardado",
+            "Aviso: registro de eventos no escrito",
+        ],
+        "missing receipt",
+    );
+}
+
+#[test]
 fn narrow_header_shortens_url_first_without_dropping_session() {
     let mut snapshot = base_snapshot();
     snapshot.session = Session::Uncertain;

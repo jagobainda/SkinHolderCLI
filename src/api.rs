@@ -491,11 +491,7 @@ fn proven_undelivered(error: &ureq::Error) -> bool {
         }
         ureq::Error::Io(error) => matches!(
             error.kind(),
-            ErrorKind::ConnectionRefused
-                | ErrorKind::NetworkUnreachable
-                | ErrorKind::HostUnreachable
-                | ErrorKind::NetworkDown
-                | ErrorKind::AddrNotAvailable
+            ErrorKind::ConnectionRefused | ErrorKind::AddrNotAvailable
         ),
         _ => false,
     }
@@ -517,9 +513,6 @@ mod tests {
             ureq::Error::Timeout(Timeout::Resolve),
             ureq::Error::Timeout(Timeout::Connect),
             io(io::ErrorKind::ConnectionRefused),
-            io(io::ErrorKind::NetworkUnreachable),
-            io(io::ErrorKind::HostUnreachable),
-            io(io::ErrorKind::NetworkDown),
             io(io::ErrorKind::AddrNotAvailable),
         ] {
             assert!(proven_undelivered(&error), "{error:?}");
@@ -528,6 +521,9 @@ mod tests {
             ureq::Error::Timeout(Timeout::Global),
             ureq::Error::Timeout(Timeout::SendRequest),
             ureq::Error::Timeout(Timeout::RecvResponse),
+            io(io::ErrorKind::NetworkUnreachable),
+            io(io::ErrorKind::HostUnreachable),
+            io(io::ErrorKind::NetworkDown),
             io(io::ErrorKind::ConnectionReset),
             io(io::ErrorKind::BrokenPipe),
             io(io::ErrorKind::TimedOut),

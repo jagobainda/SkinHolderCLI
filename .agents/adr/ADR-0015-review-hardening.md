@@ -15,12 +15,13 @@ the behavior of a pinned dependency or of the operating system.
 - **Proven non-delivery.** The auth agent sets 5 s resolve and connect
   timeouts below the 15 s global one, so ureq 3.6.0 reports `Timeout::Resolve`
   or `Timeout::Connect` instead of `Global`. The connect budget includes the
-  TLS handshake, which precedes the request. `ConnectionRefused`,
-  `NetworkUnreachable`, `HostUnreachable`, `NetworkDown` and
-  `AddrNotAvailable` arrive as `Error::Io` only from the per-address connect
-  in `tcp.rs`. On an established socket the kernel reports those soft errors
-  only after TCP retransmission, long after the global timeout fires.
-  Resolver failures without a specific kind stay uncertain.
+  TLS handshake, which precedes the request. ureq wraps every socket error in
+  `Error::Io` without its phase, so only the kinds that a send or receive on
+  an established socket cannot produce count as proof: `ConnectionRefused`
+  and `AddrNotAvailable`. `NetworkUnreachable`, `HostUnreachable` and
+  `NetworkDown` can also come from `send`/`recv` (Winsock documents them,
+  and Linux reports them early with a lowered `tcp_retries2`), so they stay
+  uncertain. Resolver failures without a specific kind stay uncertain too.
 - **Receipt after 201.** A `201` means the registro exists. An unreadable or
   inexact body yields a saved outcome with null id and totals, and
   `run-once` and the result screen warn about the missing receipt.
