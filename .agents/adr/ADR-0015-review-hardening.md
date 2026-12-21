@@ -53,6 +53,16 @@ the behavior of a pinned dependency or of the operating system.
   contains a space, tab, newline, vertical tab or quote. A canonical
   executable path cannot contain quotes or end in a backslash, so wrapping it
   in quotes under the same condition reproduces that escaping exactly.
+- **Service removal identity.** Windows reuses the full SCM identity from
+  installation, including the exact canonical executable path and `run`
+  argument. A replacement at that path still matches. After a move, removal
+  requires running the binary from its registered path.
+- **Systemd removal identity.** Both commands match the escaped `ExecStart`
+  for the current executable in a regular, root-controlled unit file.
+  Removal can run without the installer account or its XDG environment.
+  Installation also keeps the full unit comparison for idempotency.
+  A loaded unit must come from the expected fragment with no drop-ins or
+  pending reload, since either can make the effective command differ.
 
 ## Consequences
 

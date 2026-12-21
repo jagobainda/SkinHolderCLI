@@ -96,6 +96,22 @@ jobs:
           test -x /usr/local/bin/skinholder-cli
           test -d "$HOME/.config/skinholder-cli"
           skinholder-cli status | grep -qx 'Servicio: No instalado'
+          sudo /usr/local/bin/skinholder-cli uninstall
+      - name: Preserve a foreign systemd unit
+        run: |
+          set -euo pipefail
+          unit=/etc/systemd/system/skinholder-cli.service
+          test ! -e "$unit"
+          trap 'sudo systemctl disable --now skinholder-cli; sudo rm -f -- "$unit"; sudo systemctl daemon-reload' EXIT
+          foreign=$'[Service]\nExecStart=/bin/sleep infinity\n[Install]\nWantedBy=multi-user.target'
+          printf '%s\n' "$foreign" | sudo tee "$unit" > /dev/null
+          sudo systemctl daemon-reload
+          sudo systemctl enable --now skinholder-cli
+          if output=$(sudo /usr/local/bin/skinholder-cli uninstall 2>&1); then exit 1; fi
+          grep -Fq 'ya existe otra unidad skinholder-cli.service' <<<"$output"
+          test "$(cat "$unit")" = "$foreign"
+          test "$(systemctl is-enabled skinholder-cli)" = enabled
+          test "$(systemctl is-active skinholder-cli)" = active
       - name: Clean up
         if: always()
         run: sudo /usr/local/bin/skinholder-cli uninstall || true
@@ -153,6 +169,22 @@ jobs:
           if (-not (Test-Path $exe)) { throw 'binary removed' }
           $status = & $exe status
           if ($status -notcontains 'Servicio: No instalado') { throw 'unexpected status' }
+          & $exe uninstall
+      - name: Preserve a foreign Windows service
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $exe = Join-Path $env:ProgramFiles 'SkinHolderCLI\skinholder-cli.exe'
+          $foreign = Join-Path $env:SystemRoot 'System32\cmd.exe'
+          New-Service -Name SkinHolderCLI -BinaryPathName $foreign -StartupType Automatic | Out-Null
+          try {
+            $output = & $exe uninstall 2>&1
+            if ($LASTEXITCODE -ne 1 -or ($output -join "`n") -notmatch 'ya existe otro servicio SkinHolderCLI') { throw "unexpected uninstall result: $output" }
+            $service = Get-CimInstance Win32_Service -Filter "Name='SkinHolderCLI'"
+            if ($service.PathName -ne $foreign) { throw 'foreign service was removed or changed' }
+          } finally {
+            Remove-Service -Name SkinHolderCLI -ErrorAction SilentlyContinue
+          }
       - name: Clean up
         if: always()
         run: |

@@ -60,10 +60,7 @@ pub(crate) fn install() -> Result<(), Error> {
     let access = ServiceAccess::QUERY_CONFIG | ServiceAccess::QUERY_STATUS | ServiceAccess::START;
     let service = match manager.open_service(NAME, access) {
         Ok(service) => {
-            let config = service.query_config().map_err(|_| Error::Service)?;
-            if !ours(&config, &executable) {
-                return Err(explain(FOREIGN_SERVICE));
-            }
+            check_identity(&service, &executable)?;
             service
         }
         Err(error) if code(&error) == Some(DOES_NOT_EXIST) => manager
@@ -80,12 +77,16 @@ pub(crate) fn install() -> Result<(), Error> {
 pub(crate) fn uninstall() -> Result<(), Error> {
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .map_err(|_| explain(NEEDS_ADMIN))?;
-    let access = ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE;
+    let access = ServiceAccess::QUERY_CONFIG
+        | ServiceAccess::QUERY_STATUS
+        | ServiceAccess::STOP
+        | ServiceAccess::DELETE;
     let service = match manager.open_service(NAME, access) {
         Ok(service) => service,
         Err(error) if code(&error) == Some(DOES_NOT_EXIST) => return Ok(()),
         Err(_) => return Err(explain(NEEDS_ADMIN)),
     };
+    check_identity(&service, &executable()?)?;
     if current_state(&service)? != ScmState::Stopped {
         match service.stop() {
             Ok(_) => {}
@@ -204,6 +205,15 @@ fn service_info(executable: String) -> ServiceInfo {
         dependencies: Vec::new(),
         account_name: None,
         account_password: None,
+    }
+}
+
+fn check_identity(service: &Service, executable: &str) -> Result<(), Error> {
+    let config = service.query_config().map_err(|_| Error::Service)?;
+    if ours(&config, executable) {
+        Ok(())
+    } else {
+        Err(explain(FOREIGN_SERVICE))
     }
 }
 
@@ -328,6 +338,16 @@ mod tests {
             launch_command(r"D:\Apps\skinholder-cli.exe"),
             r"D:\Apps\skinholder-cli.exe run"
         );
+    }
+
+    #[test]
+    fn existing_service_with_another_executable_is_foreign() {
+        for executable in [
+            r"C:\Program Files\OtherApp\skinholder-cli.exe",
+            r"C:\Program Files\SkinHolderCLI\other.exe",
+        ] {
+            assert!(!ours(&config(&launch_command(executable)), INSTALLED));
+        }
     }
 
     #[test]

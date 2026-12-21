@@ -39,6 +39,7 @@ struct Unit {
     load: String,
     active: String,
     fragment: String,
+    unmodified: bool,
 }
 
 pub(crate) fn run() -> Result<(), Error> {
@@ -60,8 +61,8 @@ pub(crate) fn install() -> Result<(), Error> {
     let text = unit_text(&account, &roots, &executable)?;
     let current = read_unit()?;
     let unit = show()?;
-    let foreign = unit.load != "not-found" && unit.fragment != UNIT_PATH;
-    if foreign || current.as_ref().is_some_and(|current| *current != text) {
+    check_identity(&unit, current.as_deref(), &exec_start(&executable)?)?;
+    if current.as_ref().is_some_and(|current| *current != text) {
         return Err(explain(FOREIGN_UNIT));
     }
     let dirs = roots.map(|root| root.join(APP_DIR));
@@ -76,21 +77,17 @@ pub(crate) fn install() -> Result<(), Error> {
 
 pub(crate) fn uninstall() -> Result<(), Error> {
     require_root()?;
+    let current = read_unit()?;
     let unit = show()?;
-    let present = fs::symlink_metadata(UNIT_PATH).is_ok();
     let loaded = unit.load != "not-found";
-    if loaded && unit.fragment != UNIT_PATH {
-        return Err(explain(FOREIGN_UNIT));
-    }
-    if !loaded && !present {
+    if !loaded && current.is_none() {
         return Ok(());
     }
+    check_identity(&unit, current.as_deref(), &exec_start(&executable()?)?)?;
     if loaded {
         systemctl(&["disable", "--now", UNIT])?;
     }
-    if present {
-        fs::remove_file(UNIT_PATH).map_err(|_| Error::Service)?;
-    }
+    fs::remove_file(UNIT_PATH).map_err(|_| Error::Service)?;
     systemctl(&["daemon-reload"])
 }
 
@@ -188,7 +185,7 @@ fn unit_text(account: &Account, roots: &[PathBuf; 2], executable: &Path) -> Resu
     let home = quote(&format!("HOME={}", text(&account.home)?))?;
     let config_home = quote(&format!("XDG_CONFIG_HOME={}", text(config_root)?))?;
     let state_home = quote(&format!("XDG_STATE_HOME={}", text(state_root)?))?;
-    let exec = quote(text(executable)?)?.replace('$', "$$");
+    let exec_start = exec_start(executable)?;
     let config_dir = quote(text(&config_root.join(APP_DIR))?)?;
     let state_dir = quote(text(&state_root.join(APP_DIR))?)?;
     Ok(format!(
@@ -201,7 +198,7 @@ fn unit_text(account: &Account, roots: &[PathBuf; 2], executable: &Path) -> Resu
          Environment={home}\n\
          Environment={config_home}\n\
          Environment={state_home}\n\
-         ExecStart={exec} run\n\
+         ExecStart={exec_start}\n\
          Restart=on-failure\n\
          RestartSec=30s\n\
          UMask=0077\n\
@@ -214,6 +211,11 @@ fn unit_text(account: &Account, roots: &[PathBuf; 2], executable: &Path) -> Resu
          WantedBy=multi-user.target\n",
         user = account.name,
     ))
+}
+
+fn exec_start(executable: &Path) -> Result<String, Error> {
+    let exec = quote(text(executable)?)?.replace('$', "$$");
+    Ok(format!("{exec} run"))
 }
 
 fn text(path: &Path) -> Result<&str, Error> {
@@ -232,11 +234,54 @@ fn quote(value: &str) -> Result<String, Error> {
 }
 
 fn read_unit() -> Result<Option<String>, Error> {
-    match fs::read_to_string(UNIT_PATH) {
-        Ok(text) => Ok(Some(text)),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(Error::Service),
+    let metadata = match fs::symlink_metadata(UNIT_PATH) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(Error::Service),
+    };
+    if !metadata.is_file() || metadata.uid() != 0 || metadata.mode() & 0o022 != 0 {
+        return Err(explain(FOREIGN_UNIT));
     }
+    fs::read_to_string(UNIT_PATH)
+        .map(Some)
+        .map_err(|error| match error.kind() {
+            ErrorKind::InvalidData => explain(FOREIGN_UNIT),
+            _ => Error::Service,
+        })
+}
+
+fn check_identity(unit: &Unit, current: Option<&str>, exec_start: &str) -> Result<(), Error> {
+    let foreign_loaded_unit = unit.load != "not-found"
+        && (unit.load != "loaded"
+            || unit.fragment != UNIT_PATH
+            || !unit.unmodified
+            || current.is_none());
+    if foreign_loaded_unit || current.is_some_and(|text| !ours(text, exec_start)) {
+        return Err(explain(FOREIGN_UNIT));
+    }
+    Ok(())
+}
+
+fn ours(text: &str, exec_start: &str) -> bool {
+    let mut in_service = false;
+    let mut found = false;
+    for line in text.lines().map(str::trim_ascii) {
+        if line.ends_with('\\') {
+            return false;
+        }
+        if line.starts_with('[') {
+            in_service = line == "[Service]";
+        }
+        if let Some((key, value)) = line.split_once('=')
+            && key.trim_ascii_end() == "ExecStart"
+        {
+            if !in_service || found || value.trim_ascii_start() != exec_start {
+                return false;
+            }
+            found = true;
+        }
+    }
+    found
 }
 
 fn write_unit(text: &str) -> Result<(), Error> {
@@ -282,7 +327,8 @@ fn show() -> Result<Unit, Error> {
     let output = Command::new("systemctl")
         .args([
             "show",
-            "--property=LoadState,ActiveState,FragmentPath",
+            "--all",
+            "--property=LoadState,ActiveState,FragmentPath,NeedDaemonReload,DropInPaths",
             UNIT,
         ])
         .output()
@@ -294,13 +340,12 @@ fn show() -> Result<Unit, Error> {
     let value = |key: &str| {
         text.lines()
             .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
-            .unwrap_or_default()
-            .to_string()
     };
     let unit = Unit {
-        load: value("LoadState"),
-        active: value("ActiveState"),
-        fragment: value("FragmentPath"),
+        load: value("LoadState").unwrap_or_default().to_string(),
+        active: value("ActiveState").unwrap_or_default().to_string(),
+        fragment: value("FragmentPath").unwrap_or_default().to_string(),
+        unmodified: value("NeedDaemonReload") == Some("no") && value("DropInPaths") == Some(""),
     };
     if unit.load.is_empty() {
         return Err(Error::Service);
@@ -331,7 +376,8 @@ mod tests {
     };
 
     use super::{
-        Account, ServiceState, check_dirs, parse_account, quote, state, unit_text, valid_name,
+        Account, ServiceState, check_dirs, exec_start, ours, parse_account, quote, state,
+        unit_text, valid_name,
     };
 
     fn account() -> Account {
@@ -456,6 +502,31 @@ mod tests {
              [Install]\n\
              WantedBy=multi-user.target\n"
         );
+    }
+
+    #[test]
+    fn existing_unit_must_run_the_installed_executable() {
+        let account = account();
+        let roots = [
+            account.home.join(".config"),
+            account.home.join(".local/state"),
+        ];
+        let executable = Path::new("/usr/local/bin/skinholder-cli");
+        let expected = exec_start(executable).unwrap();
+        let installed = unit_text(&account, &roots, executable).unwrap();
+        let foreign = unit_text(&account, &roots, Path::new("/usr/local/bin/other")).unwrap();
+
+        assert!(ours(&installed, &expected));
+        assert!(!ours(&foreign, &expected));
+        assert!(!ours(&installed.replace("[Service]", "[Unit]"), &expected));
+        assert!(!ours(
+            &format!("{installed}\n[Service]\nExecStart=\n"),
+            &expected
+        ));
+        assert!(!ours(
+            &installed.replace("ExecStart=", "Description=\\\nExecStart="),
+            &expected
+        ));
     }
 
     #[test]
