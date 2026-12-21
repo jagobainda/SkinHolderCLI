@@ -70,8 +70,12 @@ owned and writable only by administrators.
 Linux:
 
 ```sh
+stat -c '%U %a %n' / /usr /usr/local /usr/local/bin
 sudo install -o root -g root -m 0755 skinholder-cli-linux-x86_64 /usr/local/bin/skinholder-cli
 ```
+
+Every line of `stat` must show `root` and a mode without group or other write,
+such as `755`. Otherwise `install` refuses the binary: tell the user and stop.
 
 Windows:
 

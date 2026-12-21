@@ -13,7 +13,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    #[allow(deprecated)]
+    #[expect(deprecated, reason = "ADR-0014 keeps the ring provider")]
     let provider = rustls::crypto::ring::default_provider();
     if provider.install_default().is_err() {
         eprintln!("skinholder-cli: no se pudo inicializar TLS");

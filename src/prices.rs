@@ -559,7 +559,7 @@ mod tests {
         );
     }
 
-    #[expect(deprecated, reason = "ADR-0005 uses the configured ring provider")]
+    #[expect(deprecated, reason = "ADR-0014 keeps the ring provider")]
     fn install_live_tls() {
         assert!(
             rustls::crypto::ring::default_provider()
