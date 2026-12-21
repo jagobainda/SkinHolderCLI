@@ -2,7 +2,8 @@
 
 ## Status
 
-Implemented. HTTP 200 from Steam remains unverified.
+Implemented. HTTP 200 from Steam remains unverified. The rejections observed
+on 2026-12-21 also hit the header-free .NET client, so the cause is the IP.
 
 ## Context
 
@@ -28,6 +29,16 @@ body alone cannot identify the cause of the rejection.
 
 The same build successfully parsed the CSFloat exchange rate, 28,636 valid
 CSFloat price-list entries and 35,971 valid Buff csgotrader entries.
+
+The integration repeated the comparison from the same IP the same night.
+At 02:22 UTC a .NET `HttpClient` without headers, the client Desktop uses,
+received 429. The Rust sample then received 429 on its three items, and the
+.NET client received 429 again at 02:25. A full recording of 28 items from
+02:31 to 04:04 UTC received only 429: four attempts per item with the 65 s
+waits, 112 requests in total. A last .NET request at 04:05 UTC also received
+429. On 2026-12-06 that same .NET client received 200. Rejecting both clients
+points to a temporary block of the IP rather than the Rust fingerprint. As in
+Desktop, each recording was saved with Steam prices set to null.
 
 Reproduce the opt-in checks with
 `cargo test --lib live_steam -- --ignored --nocapture` and
