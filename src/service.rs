@@ -13,7 +13,7 @@ use crate::{
     registro::{self, MarketStats, Owner, Report, ResultCode, RunOutcome, Running},
     schedule,
     stop::Stop,
-    ui::{self, MARKETS, MISSING_RECEIPT, UNKNOWN},
+    ui::{self, MARKETS, MISSING_RECEIPT, STEAM_STOPPED, UNKNOWN},
 };
 
 const IDLE: Duration = Duration::from_secs(60);
@@ -373,6 +373,20 @@ fn status_text(snapshot: &Snapshot) -> Result<String, Error> {
         HOURS.len()
     );
     text += &format!("Servicio: {}\n", ui::service_text(snapshot.service));
+    if let Some(running) = snapshot.running {
+        let cutoff = if running.steam_stopped {
+            format!(" · {STEAM_STOPPED}")
+        } else {
+            String::new()
+        };
+        text += &format!(
+            "Registro en curso: {} · {}{} · desde {}{cutoff}\n",
+            ui::owner_text(running.owner),
+            ui::stage_label(running.stage),
+            ui::progress_suffix(running.done, running.total),
+            schedule::madrid(running.started_at)?
+        );
+    }
     Ok(text)
 }
 
@@ -447,7 +461,7 @@ mod tests {
     };
     use crate::{
         config::{Error, Session, Settings},
-        registro::{MarketStats, Report, ResultCode, RunOutcome},
+        registro::{MarketStats, Owner, Report, ResultCode, RunOutcome, Running, Stage},
         schedule,
     };
 
@@ -923,6 +937,63 @@ mod tests {
              Último intento: –\n\
              Próxima franja: Sin franjas · 0/8 franjas\n\
              Servicio: No instalado\n"
+        );
+    }
+
+    #[test]
+    fn status_text_adds_the_recording_in_progress_after_the_service() {
+        let mut snapshot = Snapshot {
+            settings: settings(&[1, 7, 22]),
+            session: Session::Stored,
+            last: Some(outcome(ResultCode::Partial, None)),
+            next: Some(at("2026-12-21T21:00:00Z")),
+            service: ServiceState::Running,
+            running: Some(Running {
+                owner: Owner::Service,
+                stage: Stage::Steam,
+                done: 3,
+                total: 28,
+                started_at: at("2026-12-21T09:00:00Z"),
+                steam_stopped: false,
+            }),
+        };
+        let header = "Sesión: Sesión guardada\n\
+             Último registro: 21/12/2026 10:02\n\
+             Último intento: 21/12/2026 10:02 · Guardado parcial · CSFloat, Buff\n\
+             Próxima franja: 21/12/2026 22:00 · 3/8 franjas\n\
+             Servicio: Activo\n";
+
+        assert_eq!(
+            status_text(&snapshot).unwrap(),
+            format!(
+                "{header}Registro en curso: servicio · Consultando precios de Steam 3/28 · desde 21/12/2026 10:00\n"
+            )
+        );
+
+        snapshot.running = snapshot.running.map(|running| Running {
+            steam_stopped: true,
+            ..running
+        });
+        assert_eq!(
+            status_text(&snapshot).unwrap(),
+            format!(
+                "{header}Registro en curso: servicio · Consultando precios de Steam 3/28 · desde 21/12/2026 10:00 · Steam cortado (429)\n"
+            )
+        );
+
+        snapshot.running = snapshot.running.map(|running| Running {
+            owner: Owner::Tui,
+            stage: Stage::Items,
+            done: 0,
+            total: 0,
+            steam_stopped: false,
+            ..running
+        });
+        assert_eq!(
+            status_text(&snapshot).unwrap(),
+            format!(
+                "{header}Registro en curso: otra TUI · Cargando ítems · desde 21/12/2026 10:00\n"
+            )
         );
     }
 

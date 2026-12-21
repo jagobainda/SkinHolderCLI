@@ -9,7 +9,7 @@ use ratatui::{
 use skinholder_cli::{
     config::{Error, HOURS, Session, Settings},
     palette::{ColorMode, Palette},
-    registro::{MarketStats, Progress, Report, ResultCode, RunOutcome, Stage},
+    registro::{MarketStats, Owner, Progress, Report, ResultCode, RunOutcome, Running, Stage},
     schedule,
     service::{ServiceState, Snapshot},
     ui::{self, Field, Screen, View},
@@ -34,6 +34,20 @@ fn base_snapshot() -> Snapshot {
         next: Some(sample_timestamp()),
         service: ServiceState::Running,
         running: None,
+    }
+}
+
+fn running_snapshot(owner: Owner, steam_stopped: bool) -> Snapshot {
+    Snapshot {
+        running: Some(Running {
+            owner,
+            stage: Stage::Steam,
+            done: 3,
+            total: 28,
+            started_at: sample_timestamp(),
+            steam_stopped,
+        }),
+        ..base_snapshot()
     }
 }
 
@@ -721,6 +735,139 @@ fn no_size_panics_across_screens() {
                 };
                 let _ = render(&view, (width, height));
             }
+        }
+    }
+}
+
+#[test]
+fn foreign_recording_shows_owner_stage_and_cutoff_at_every_size() {
+    for steam_stopped in [false, true] {
+        let snapshot = running_snapshot(Owner::Service, steam_stopped);
+        for colors in [ColorMode::TrueColor, ColorMode::Monochrome] {
+            let view = View {
+                snapshot: &snapshot,
+                screen: Screen::Status,
+                error: None,
+                colors,
+            };
+
+            for size in FULL_SIZES {
+                let buffer = render(&view, size);
+                let rendered = text(&buffer);
+                let ctx = format!("stopped={steam_stopped} {colors:?} {size:?}");
+                assert_eq!(boxes(&buffer).len(), 4, "{ctx}");
+                assert_contains(
+                    &rendered,
+                    &[
+                        "Registro en curso (servicio)",
+                        "Consultando precios de Steam 3/28",
+                        "Guardado",
+                        "Último intento",
+                        "r registrar",
+                    ],
+                    &ctx,
+                );
+                assert_eq!(
+                    rendered.contains("Steam cortado (429)"),
+                    steam_stopped,
+                    "{ctx}"
+                );
+            }
+
+            for size in COMPACT_SIZES {
+                let buffer = render(&view, size);
+                let rendered = text(&buffer);
+                let ctx = format!("stopped={steam_stopped} {colors:?} {size:?}");
+                assert_eq!(boxes(&buffer).len(), 1, "{ctx}");
+                assert_contains(&rendered, &["Registro en curso", "3/28"], &ctx);
+                assert_eq!(
+                    rendered.contains("Steam cortado (429)"),
+                    steam_stopped,
+                    "{ctx}"
+                );
+            }
+
+            if colors == ColorMode::Monochrome {
+                for size in FULL_SIZES.into_iter().chain(COMPACT_SIZES) {
+                    let buffer = render(&view, size);
+                    assert!(buffer.content.iter().all(|cell| cell.fg == Color::Reset));
+                    assert!(buffer.content.iter().all(|cell| cell.bg == Color::Reset));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn foreign_recording_names_every_owner() {
+    for (owner, expected) in [
+        (Owner::Service, "Registro en curso (servicio)"),
+        (Owner::RunOnce, "Registro en curso (run-once)"),
+        (Owner::Tui, "Registro en curso (otra TUI)"),
+    ] {
+        let snapshot = running_snapshot(owner, false);
+        let view = View {
+            snapshot: &snapshot,
+            screen: Screen::Status,
+            error: None,
+            colors: ColorMode::TrueColor,
+        };
+
+        assert_contains(&text(&render(&view, (100, 50))), &[expected], expected);
+    }
+}
+
+#[test]
+fn busy_record_key_explains_who_is_recording() {
+    let service_message = "El servicio ya está registrando; espera a que termine";
+    let other_message = "Ya hay un registro en curso; espera a que termine";
+    for (snapshot, expected) in [
+        (running_snapshot(Owner::Service, false), service_message),
+        (running_snapshot(Owner::RunOnce, false), other_message),
+        (running_snapshot(Owner::Tui, true), other_message),
+        (base_snapshot(), Error::Busy.message()),
+    ] {
+        let view = View {
+            snapshot: &snapshot,
+            screen: Screen::Status,
+            error: Some(Error::Busy),
+            colors: ColorMode::TrueColor,
+        };
+
+        for size in [(100, 50), (80, 24)] {
+            assert_contains(&text(&render(&view, size)), &[expected], expected);
+        }
+        let prefix = expected.chars().take(14).collect::<String>();
+        for size in [(50, 60), (30, 8)] {
+            let rendered = text(&render(&view, size));
+            assert_contains(&rendered, &[&prefix], &format!("{expected} {size:?}"));
+        }
+    }
+
+    let generic = base_snapshot();
+    let view = View {
+        snapshot: &generic,
+        screen: Screen::Status,
+        error: Some(Error::Busy),
+        colors: ColorMode::TrueColor,
+    };
+    let rendered = text(&render(&view, (100, 50)));
+    assert!(!rendered.contains(service_message));
+    assert!(!rendered.contains(other_message));
+}
+
+#[test]
+fn foreign_recording_never_panics_at_any_size() {
+    let snapshot = running_snapshot(Owner::Service, true);
+    for width in [1, 5, 25, 26, 30, 49, 50, 80, 100, 160] {
+        for height in [1, 5, 6, 8, 12, 23, 24, 50, 60] {
+            let view = View {
+                snapshot: &snapshot,
+                screen: Screen::Status,
+                error: Some(Error::Busy),
+                colors: ColorMode::Ansi256,
+            };
+            let _ = render(&view, (width, height));
         }
     }
 }

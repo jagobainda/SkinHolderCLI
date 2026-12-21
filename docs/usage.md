@@ -10,7 +10,7 @@ a headless background service mode.
 | `skinholder-cli` | Open the interactive TUI |
 | `skinholder-cli run` | Run the scheduled service loop (used by systemd and Windows Service) |
 | `skinholder-cli run-once` | Run one immediate price recording in the foreground, regardless of enabled slots |
-| `skinholder-cli status` | Print local session state, last attempt and confirmation, next slot and service state |
+| `skinholder-cli status` | Print local session state, last attempt and confirmation, next slot, service state and any recording in progress |
 | `skinholder-cli install` | Register and start the system service (requires `sudo` on Linux or Administrator on Windows) |
 | `skinholder-cli uninstall` | Stop and remove the system service while keeping local settings and session files |
 
@@ -31,7 +31,17 @@ local session state, the validated API base URL and three panels:
   `Desconocido`).
 
 The status view refreshes on entry, after actions and every 60 seconds while
-idle. At compact terminal sizes (narrower than 50 columns or shorter than 24
+idle.
+
+When another process (the service, `run-once` or another TUI) is recording,
+**Registro** and the compact box show `Registro en curso (servicio)`,
+`Registro en curso (run-once)` or `Registro en curso (otra TUI)`, the current
+stage with processed holdings out of the total when known, for example
+`Consultando precios de Steam 3/28`, and `Steam cortado (429)` after a Steam
+cutoff. While that recording lasts the view refreshes every 2 seconds instead
+of 60, and returns to 60 seconds once it ends.
+
+At compact terminal sizes (narrower than 50 columns or shorter than 24
 rows) it collapses to a single box; below 26×6 it displays a size notice and
 permits exit and resize only.
 
@@ -41,7 +51,7 @@ permits exit and resize only.
 |---|---|---|
 | Status | `l` | Open **Iniciar sesión** |
 | Status | `m` | Open **Franjas · Madrid** |
-| Status | `r` | Start an immediate recording (requires a stored session) |
+| Status | `r` | Start an immediate recording (requires a stored session); while another process records it starts nothing and shows `El servicio ya está registrando; espera a que termine` or, for `run-once` and other TUIs, `Ya hay un registro en curso; espera a que termine` |
 | Status | `q`, `Esc`, `Ctrl+C` | Quit |
 | Iniciar sesión | `Tab`, `Shift+Tab` | Move between API URL, username and password |
 | Iniciar sesión | `Enter` | Advance to the next field, or submit on the password field |
@@ -59,6 +69,60 @@ permits exit and resize only.
 Inside **Iniciar sesión**, printable shortcut letters (`l`, `m`, `r`, `q`) and
 spaces are entered as text. Passwords are masked with bullets, never trimmed,
 never retained after rejection or close, and never written to disk or logs.
+
+## Status output
+
+`skinholder-cli status` prints the session, last confirmed record, latest
+attempt, next slot and service state. While another process records it adds
+one line after `Servicio:` with the owner, the stage with processed holdings
+out of the total when known, the start time in `Europe/Madrid` and the Steam
+cutoff when it happened:
+
+```text
+Registro en curso: servicio · Consultando precios de Steam 3/28 · desde 21/12/2026 10:00 · Steam cortado (429)
+```
+
+## Recording progress
+
+The process that holds `run.lock` writes `progress.json` in the state directory
+right after the session check and on every progress event, and removes it
+before releasing the lock. It is advisory: it holds only the owner, stage,
+counters, start time in UTC and the Steam cutoff flag, never URLs, item names,
+tokens or remote text, and it uses the same atomic replacement and private
+permissions as the other state files. Readers ignore it when `run.lock` is
+free (a file left by a killed process, replaced by the next recording) or when
+it is unreadable or invalid.
+
+```json
+{"owner":"service","stage":"steam","done":3,"total":28,"started_at":"2026-12-21T09:00:00Z","steam_stopped":false}
+```
+
+## Steam cutoff
+
+Steam requests keep their 3.4 second interval and 65 second waits after a
+`429`. When two consecutive holdings get `429` on all four attempts, the
+recording stops querying Steam: every remaining holding is saved with
+`precioSteam: null` and the record ends as `Guardado parcial` with a Steam
+warning. A holding that gets any other HTTP response resets the count, while
+network errors and timeouts leave it unchanged. From an IP that Steam blocks a
+recording therefore takes about 7 minutes instead of hours.
+
+## Logs
+
+Besides the summary of each finished attempt, a recording logs one line when it
+starts and one when Steam is cut off, as JSON with times in whole seconds and
+no remote text:
+
+```json
+{"at":"2026-12-21T09:00:00Z","event":"started","owner":"service"}
+{"at":"2026-12-21T09:07:10Z","event":"steam_stopped","done":2,"total":28}
+```
+
+`owner` is `service`, `run_once` or `tui`; `done` counts the holdings already
+queried out of `total`. They use the same sink as the attempt summary: on Linux
+the service sends them to `journald` (the start as a success on stdout, the
+cutoff as a problem on stderr) and `run-once` to stderr; on Windows they are
+appended to `service.log`.
 
 ## Schedule
 

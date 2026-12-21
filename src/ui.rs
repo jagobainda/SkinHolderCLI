@@ -12,7 +12,7 @@ use ratatui::{
 use crate::{
     config::{self, Error, HOURS, Session},
     palette::{ColorMode, Palette},
-    registro::{MarketStats, Progress, Report, ResultCode, RunOutcome, Stage},
+    registro::{MarketStats, Owner, Progress, Report, ResultCode, RunOutcome, Running, Stage},
     schedule,
     service::{ServiceState, Snapshot},
 };
@@ -22,6 +22,7 @@ use Constraint::{Fill, Length};
 pub(crate) const UNKNOWN: &str = "–";
 pub(crate) const MARKETS: [&str; 3] = ["Steam", "CSFloat", "Buff"];
 pub(crate) const MISSING_RECEIPT: &str = "Aviso: registro creado sin recibo de la API";
+pub(crate) const STEAM_STOPPED: &str = "Steam cortado (429)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
@@ -174,10 +175,19 @@ fn panel_areas(window: Rect, middle: Rect) -> [Rect; 3] {
     [first, second, third]
 }
 
+fn status_error(view: &View<'_>) -> Option<&'static str> {
+    if !matches!(view.screen, Screen::Status) {
+        return None;
+    }
+    let error = view.error?;
+    Some(match (error, view.snapshot.running) {
+        (Error::Busy, Some(running)) => busy_text(running.owner),
+        _ => error.message(),
+    })
+}
+
 fn draw_header(frame: &mut Frame<'_>, area: Rect, view: &View<'_>, palette: &Palette) {
-    let status_error = matches!(view.screen, Screen::Status)
-        .then_some(view.error)
-        .flatten();
+    let status_error = status_error(view);
     let border = if status_error.is_some() {
         palette.error
     } else {
@@ -191,12 +201,7 @@ fn draw_header(frame: &mut Frame<'_>, area: Rect, view: &View<'_>, palette: &Pal
     let session_width = session.width() as u16;
     let max_right = inner.width.saturating_sub(session_width + 2);
     let right = status_error
-        .map(|err| {
-            Line::styled(
-                clip_end(err.message(), usize::from(max_right)),
-                palette.error,
-            )
-        })
+        .map(|message| Line::styled(clip_end(message, usize::from(max_right)), palette.error))
         .unwrap_or_default();
     let right_width = right.width() as u16;
 
@@ -224,9 +229,7 @@ fn draw_header(frame: &mut Frame<'_>, area: Rect, view: &View<'_>, palette: &Pal
 }
 
 fn draw_compact(frame: &mut Frame<'_>, area: Rect, view: &View<'_>, palette: &Palette) {
-    let status_error = matches!(view.screen, Screen::Status)
-        .then_some(view.error)
-        .flatten();
+    let status_error = status_error(view);
     let border = if status_error.is_some() {
         palette.error
     } else {
@@ -240,6 +243,9 @@ fn draw_compact(frame: &mut Frame<'_>, area: Rect, view: &View<'_>, palette: &Pa
     let width = usize::from(inner.width);
     let session = session_span(view.snapshot.session, palette);
     let mut lines = vec![Line::from(session)];
+    if let Some(running) = view.snapshot.running {
+        lines.extend(running_lines(running, width, palette));
+    }
 
     let last_value = match view.snapshot.last {
         Some(outcome) => {
@@ -272,10 +278,11 @@ fn draw_compact(frame: &mut Frame<'_>, area: Rect, view: &View<'_>, palette: &Pa
         bold(clip_end(svc_text, width.saturating_sub(9)), svc_color),
     ]));
 
-    if let Some(err) = status_error
+    if let Some(message) = status_error
         && inner.height >= 5
     {
-        lines.push(Line::styled(clip_end(err.message(), width), palette.error));
+        lines.truncate(usize::from(inner.height) - 1);
+        lines.push(Line::styled(clip_end(message, width), palette.error));
     }
 
     frame.render_widget(Paragraph::new(lines), inner);
@@ -288,6 +295,10 @@ fn draw_registro_panel(frame: &mut Frame<'_>, area: Rect, snapshot: &Snapshot, p
 
     let width = usize::from(inner.width);
     let mut lines = Vec::new();
+    if let Some(running) = snapshot.running {
+        lines.extend(running_lines(running, width, palette));
+        lines.push(Line::default());
+    }
     match snapshot.last {
         None => {
             lines.push(kv_line(
@@ -389,6 +400,26 @@ fn draw_registro_panel(frame: &mut Frame<'_>, area: Rect, snapshot: &Snapshot, p
     }
 
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn running_lines(running: Running, width: usize, palette: &Palette) -> Vec<Line<'static>> {
+    let owner = format!("Registro en curso ({})", owner_text(running.owner));
+    let counter = progress_suffix(running.done, running.total);
+    let stage = clip_end(
+        stage_label(running.stage),
+        width.saturating_sub(display_width(&counter)),
+    );
+    let mut lines = vec![
+        Line::from(bold(clip_end(&owner, width), palette.warning)),
+        Line::from(strong(format!("{stage}{counter}"), palette)),
+    ];
+    if running.steam_stopped {
+        lines.push(Line::from(bold(
+            clip_end(STEAM_STOPPED, width),
+            palette.warning,
+        )));
+    }
+    lines
 }
 
 fn draw_slots_panel(frame: &mut Frame<'_>, area: Rect, snapshot: &Snapshot, palette: &Palette) {
@@ -1068,7 +1099,30 @@ fn result_badge(code: ResultCode, palette: &Palette) -> (&'static str, Color) {
     (result_text(code), color)
 }
 
-fn stage_label(stage: Stage) -> &'static str {
+pub(crate) fn owner_text(owner: Owner) -> &'static str {
+    match owner {
+        Owner::Service => "servicio",
+        Owner::RunOnce => "run-once",
+        Owner::Tui => "otra TUI",
+    }
+}
+
+fn busy_text(owner: Owner) -> &'static str {
+    match owner {
+        Owner::Service => "El servicio ya está registrando; espera a que termine",
+        Owner::RunOnce | Owner::Tui => "Ya hay un registro en curso; espera a que termine",
+    }
+}
+
+pub(crate) fn progress_suffix(done: u32, total: u32) -> String {
+    if total > 0 {
+        format!(" {done}/{total}")
+    } else {
+        String::new()
+    }
+}
+
+pub(crate) fn stage_label(stage: Stage) -> &'static str {
     match stage {
         Stage::Session => "Verificando sesión",
         Stage::Items => "Cargando ítems",

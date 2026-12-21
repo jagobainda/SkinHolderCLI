@@ -49,7 +49,9 @@ Redraw on input, resize, worker messages or snapshot changes.
   `El servicio ya está registrando; espera a que termine`, or
   `Ya hay un registro en curso; espera a que termine` for other owners,
   also when a run returns Busy and the refreshed snapshot shows one.
-  `status` prints the same owner, stage and counters.
+  `status` prints the same owner, stage and counters. In the compact box
+  these lines follow the session, and an error keeps the last row from five
+  rows up. The Busy notice clears when the other recording ends.
 - **Registro en curso** shows stage and done/total when known. Keep input
   responsive, block concurrent actions. **Resultado** distinguishes Guardado,
   Guardado parcial, Fallido, Sesión caducada and Cancelado. List affected

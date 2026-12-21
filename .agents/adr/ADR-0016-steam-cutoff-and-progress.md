@@ -25,8 +25,9 @@ connections opened at the start stayed in CLOSE-WAIT until the end.
   the 65 s waits of the [wire contract](../api-contract.md) are unchanged.
   A 2xx whose body then fails with a network error or timeout is neutral,
   as for retries. With the two rejected items last, nothing is skipped and
-  no cutoff warning or event is emitted. A blocked IP now costs about 7 min. Cutting after one item was rejected as
-  too eager for a single transient rejection.
+  no cutoff warning or event is emitted. A blocked IP now costs about
+  7 min. Cutting after one item was rejected as too eager for a single
+  transient rejection.
 - **Shared progress.** The holder of `run.lock` (service, `run-once` or TUI)
   writes `progress.json` in the state directory, defined in
   [architecture](../architecture.md), with [atomic replacement](ADR-0009-settings.md)

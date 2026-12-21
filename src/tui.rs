@@ -35,6 +35,7 @@ use crate::{
 const ESCAPE_DELAY: Duration = Duration::from_millis(100);
 const EXIT_DEADLINE: Duration = Duration::from_millis(500);
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
+const RUNNING_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_URL_CHARS: usize = 2048;
 const MAX_USERNAME_CHARS: usize = 128;
 const MAX_PASSWORD_CHARS: usize = 256;
@@ -322,6 +323,14 @@ impl App {
         self.size.0 < 26 || self.size.1 < 6
     }
 
+    fn refresh_interval(&self) -> Duration {
+        if self.snapshot.running.is_some() {
+            RUNNING_REFRESH_INTERVAL
+        } else {
+            REFRESH_INTERVAL
+        }
+    }
+
     fn draw(&self, frame: &mut Frame<'_>) {
         let screen = match &self.mode {
             Mode::Status => Screen::Status,
@@ -414,8 +423,12 @@ impl App {
                 self.mode = Mode::Slots { selected: 0 };
             }
             KeyCode::Char('r') if !self.is_busy() && self.snapshot.session == Session::Stored => {
-                self.error = None;
                 self.error_from_snapshot = false;
+                if self.snapshot.running.is_some() {
+                    self.error = Some(Error::Busy);
+                    return ControlFlow::Continue(());
+                }
+                self.error = None;
                 if self.work.send(Work::Record).is_ok() {
                     self.recording_in_flight = true;
                     self.mode = Mode::Recording(Progress {
@@ -552,8 +565,10 @@ impl App {
                 if self.pending_hours.is_some() {
                     snap.settings.hours = self.snapshot.settings.hours.clone();
                 }
+                let foreign_finished = self.snapshot.running.is_some() && snap.running.is_none();
                 self.snapshot = snap;
-                if self.error_from_snapshot {
+                if self.error_from_snapshot || (foreign_finished && self.error == Some(Error::Busy))
+                {
                     self.error = None;
                     self.error_from_snapshot = false;
                 }
@@ -664,17 +679,18 @@ impl App {
         if !self.is_busy()
             && !self.snapshot_in_flight
             && !self.is_stopping()
-            && now.duration_since(self.last_refresh) >= REFRESH_INTERVAL
+            && now.duration_since(self.last_refresh) >= self.refresh_interval()
         {
             self.request_snapshot(now);
         }
     }
 
     fn next_timeout(&self, now: Instant, escape: &Escape) -> Duration {
+        let interval = self.refresh_interval();
         let refresh_left = if self.is_busy() || self.snapshot_in_flight || self.is_stopping() {
-            REFRESH_INTERVAL
+            interval
         } else {
-            REFRESH_INTERVAL.saturating_sub(now.duration_since(self.last_refresh))
+            interval.saturating_sub(now.duration_since(self.last_refresh))
         };
         match escape.left(now) {
             Some(esc_left) => esc_left.min(refresh_left),
@@ -930,7 +946,7 @@ fn toggled_hours(current: &[u8], hour: u8) -> Vec<u8> {
 mod tests {
     use ratatui::crossterm::event::{KeyEvent, KeyEventKind};
 
-    use crate::registro::{MarketStats, ResultCode, RunOutcome};
+    use crate::registro::{MarketStats, ResultCode, RunOutcome, Running};
 
     use super::*;
 
@@ -979,6 +995,17 @@ mod tests {
             },
             state_saved: true,
             logged: true,
+        }
+    }
+
+    fn service_running() -> Running {
+        Running {
+            owner: Owner::Service,
+            stage: Stage::Steam,
+            done: 3,
+            total: 28,
+            started_at: Timestamp::UNIX_EPOCH,
+            steam_stopped: false,
         }
     }
 
@@ -1228,6 +1255,91 @@ mod tests {
 
         app.request_snapshot(start + REFRESH_INTERVAL * 2);
         app.on_snapshot(Ok(app.snapshot.clone()), start + REFRESH_INTERVAL * 2);
+        assert_eq!(app.error, None);
+    }
+
+    #[test]
+    fn refreshes_every_two_seconds_while_another_process_records() {
+        let (mut app, work_rx, _stop) = make_app();
+        let start = app.last_refresh;
+        let escape = Escape::default();
+        assert_eq!(app.next_timeout(start, &escape), REFRESH_INTERVAL);
+
+        app.snapshot.running = Some(service_running());
+        assert_eq!(app.next_timeout(start, &escape), RUNNING_REFRESH_INTERVAL);
+        assert_eq!(
+            app.next_timeout(start + Duration::from_secs(1), &escape),
+            Duration::from_secs(1)
+        );
+
+        app.maybe_refresh(start + Duration::from_secs(1));
+        assert!(work_rx.try_recv().is_err());
+
+        app.maybe_refresh(start + RUNNING_REFRESH_INTERVAL);
+        assert!(matches!(work_rx.try_recv(), Ok(Work::Snapshot)));
+
+        let finished = Snapshot {
+            running: None,
+            ..app.snapshot.clone()
+        };
+        let later = start + RUNNING_REFRESH_INTERVAL;
+        app.on_snapshot(Ok(finished), later);
+        assert_eq!(app.next_timeout(later, &escape), REFRESH_INTERVAL);
+
+        app.maybe_refresh(later + RUNNING_REFRESH_INTERVAL);
+        assert!(work_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn record_key_while_another_process_records_reports_busy_until_it_finishes() {
+        let (mut app, work_rx, _stop) = make_app();
+        app.snapshot.session = Session::Stored;
+        app.snapshot.running = Some(service_running());
+
+        let _ = app.press(KeyCode::Char('r'), KeyModifiers::NONE);
+        assert!(matches!(app.mode, Mode::Status));
+        assert_eq!(app.error, Some(Error::Busy));
+        assert!(work_rx.try_recv().is_err());
+
+        let now = Instant::now();
+        app.on_snapshot(Ok(app.snapshot.clone()), now);
+        assert_eq!(app.error, Some(Error::Busy));
+
+        let finished = Snapshot {
+            running: None,
+            ..app.snapshot.clone()
+        };
+        app.on_snapshot(Ok(finished), now);
+        assert_eq!(app.error, None);
+
+        let _ = app.press(KeyCode::Char('r'), KeyModifiers::NONE);
+        assert!(matches!(app.mode, Mode::Recording(_)));
+        assert!(matches!(work_rx.try_recv(), Ok(Work::Record)));
+    }
+
+    #[test]
+    fn busy_run_keeps_the_error_until_the_refreshed_foreign_recording_ends() {
+        let (mut app, work_rx, _stop) = make_app();
+        app.snapshot.session = Session::Stored;
+        let _ = app.press(KeyCode::Char('r'), KeyModifiers::NONE);
+        let _ = work_rx.try_recv().unwrap();
+
+        let now = Instant::now();
+        assert!(app.on_record_done(Err(Error::Busy), now).is_continue());
+        assert!(matches!(work_rx.try_recv(), Ok(Work::Snapshot)));
+
+        let foreign = Snapshot {
+            running: Some(service_running()),
+            ..app.snapshot.clone()
+        };
+        app.on_snapshot(Ok(foreign), now);
+        assert_eq!(app.error, Some(Error::Busy));
+
+        let finished = Snapshot {
+            running: None,
+            ..app.snapshot.clone()
+        };
+        app.on_snapshot(Ok(finished), now);
         assert_eq!(app.error, None);
     }
 
