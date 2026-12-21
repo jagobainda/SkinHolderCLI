@@ -43,7 +43,7 @@ readelf error. Run the resulting binaries on their target runners.
   On Ubuntu use sudo from the runner user and check systemd enabled, active
   and running as that user. On elevated Windows check SCM Automatic and Running.
   Check permissions and prompt stop, always clean up and verify removal.
-- `release.yml` on tag `v1.0.0` requires green checks for the tagged SHA.
+- `release.yml` on a `v*` tag requires green checks for the tagged SHA.
   Build both targets with the lockfile and repeat the ELF check. Publish only
   `skinholder-cli-linux-x86_64`, `skinholder-cli-windows-x86_64.exe` and
   `SHA256SUMS` generated from those final bytes with `sha256sum`. Verify with
