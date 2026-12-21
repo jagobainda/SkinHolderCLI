@@ -1,0 +1,34 @@
+# ADR-0013: Steam priceoverview client verification
+
+## Status
+
+Implemented. HTTP 200 from Steam remains unverified.
+
+## Context
+
+Steam priceoverview can respond with HTTP 429 and a JSON null body. The scripted sample uses the same request path and HTTP client as a recording.
+
+## Decision
+
+Keep the ADR-0007 configuration. ureq sends the required Host header over
+HTTP/1.1 with rustls and WebPKI roots. User-Agent, Accept and Accept-Encoding
+are disabled. Steam sends no application headers. Requests start at least
+3,400 ms apart by a monotonic clock. The initial interval starts when the
+recording already holds its exclusive lock, so consecutive recordings also
+respect the interval.
+
+## Consequences
+
+On 2026-12-21, the Windows MSVC sample requested
+`AK-47 | Redline (Field-Tested)`, `AWP | Asiimov (Field-Tested)` and
+`USP-S | Cortex (Field-Tested)`. Each received HTTP 429 with a JSON null
+body. The diagnostic waited 65 s after each 429 before moving to the next
+item. The sample yielded zero HTTP 200 responses. The observed status and
+body alone cannot identify the cause of the rejection.
+
+The same build successfully parsed the CSFloat exchange rate, 28,636 valid
+CSFloat price-list entries and 35,971 valid Buff csgotrader entries.
+
+Reproduce the opt-in checks with
+`cargo test --lib live_steam -- --ignored --nocapture` and
+`cargo test --lib live_market_feeds -- --ignored --nocapture`.
