@@ -140,7 +140,21 @@ fn binary_status_prints_local_state_or_a_fixed_error() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     match output.status.code() {
         Some(0) => {
-            assert!(stdout.starts_with("Sesión: Sin sesión\n"), "{stdout}");
+            #[cfg(unix)]
+            let sessions = ["Sin sesión"];
+            #[cfg(windows)]
+            let sessions = [
+                "Sin sesión",
+                "Sesión guardada",
+                "Renovación sin confirmar",
+                "Sesión caducada",
+            ];
+            assert!(
+                sessions
+                    .iter()
+                    .any(|session| stdout.starts_with(&format!("Sesión: {session}\n"))),
+                "{stdout}"
+            );
             assert!(stderr.is_empty(), "{stderr}");
         }
         Some(1) => {

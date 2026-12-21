@@ -119,12 +119,15 @@ fn journal(line: &str, success: bool) -> Result<(), Error> {
 
 #[cfg(windows)]
 fn write(paths: &Paths, line: &str, _success: bool) -> Result<(), Error> {
+    append(paths, line, 1024 * 1024)
+}
+
+#[cfg(windows)]
+fn append(paths: &Paths, line: &str, limit: u64) -> Result<(), Error> {
     use std::{
         fs::{self, OpenOptions},
         io::{ErrorKind, Write},
     };
-
-    const LIMIT: u64 = 1024 * 1024;
 
     let path = paths.state.join("service.log");
     let entry = format!("{line}\n");
@@ -133,7 +136,7 @@ fn write(paths: &Paths, line: &str, _success: bool) -> Result<(), Error> {
         Err(error) if error.kind() == ErrorKind::NotFound => 0,
         Err(_) => return Err(Error::Storage),
     };
-    if size > 0 && size + entry.len() as u64 > LIMIT {
+    if size > 0 && size + entry.len() as u64 > limit {
         fs::rename(&path, paths.state.join("service.log.1")).map_err(|_| Error::Storage)?;
     }
     OpenOptions::new()
@@ -204,6 +207,40 @@ mod tests {
         assert_eq!(
             failure_line(now, Error::Storage).unwrap(),
             r#"{"at":"2026-12-21T09:00:00Z","error":"storage"}"#
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn service_log_rotates_to_a_single_previous_file() {
+        use std::{env, fs, process};
+
+        use super::append;
+        use crate::config::Paths;
+
+        let root = env::temp_dir().join(format!("skinholder-cli-log-{}", process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let paths = Paths {
+            config: root.clone(),
+            state: root.clone(),
+        };
+        let read = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+
+        append(&paths, "first", 12).unwrap();
+        append(&paths, "second", 12).unwrap();
+        let after_first_rotation = (read("service.log"), read("service.log.1"));
+        append(&paths, "third", 12).unwrap();
+        append(&paths, "4", 12).unwrap();
+        let after_second_rotation = (read("service.log"), read("service.log.1"));
+        fs::remove_dir_all(&root).unwrap();
+
+        assert_eq!(
+            after_first_rotation,
+            ("second\n".to_string(), "first\n".to_string())
+        );
+        assert_eq!(
+            after_second_rotation,
+            ("third\n4\n".to_string(), "second\n".to_string())
         );
     }
 }
