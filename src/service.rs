@@ -13,12 +13,11 @@ use crate::{
     registro::{self, MarketStats, Report, ResultCode, RunOutcome},
     schedule,
     stop::Stop,
+    ui::{self, MARKETS, UNKNOWN},
 };
 
 const IDLE: Duration = Duration::from_secs(60);
 const TOLERANCE: SignedDuration = SignedDuration::from_secs(1);
-const MARKET_NAMES: [&str; 3] = ["Steam", "CSFloat", "Buff"];
-const UNKNOWN: &str = "–";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceState {
@@ -325,7 +324,7 @@ fn print(text: &str) -> Result<(), Error> {
 }
 
 fn status_text(snapshot: &Snapshot) -> Result<String, Error> {
-    let mut text = format!("Sesión: {}\n", session_label(snapshot.session));
+    let mut text = format!("Sesión: {}\n", ui::session_text(snapshot.session));
     let last_saved = snapshot.last.and_then(|last| last.last_saved_at);
     text += &format!("Último registro: {}\n", time_label(last_saved)?);
     match snapshot.last {
@@ -333,7 +332,7 @@ fn status_text(snapshot: &Snapshot) -> Result<String, Error> {
             text += &format!(
                 "Último intento: {} · {}{}\n",
                 schedule::madrid(last.finished_at)?,
-                result_label(last.result),
+                ui::result_text(last.result),
                 issues_label(&last.markets)
             );
             if let Some(error) = last.error {
@@ -351,7 +350,7 @@ fn status_text(snapshot: &Snapshot) -> Result<String, Error> {
         snapshot.settings.hours.len(),
         HOURS.len()
     );
-    text += &format!("Servicio: {}\n", service_label(snapshot.service));
+    text += &format!("Servicio: {}\n", ui::service_text(snapshot.service));
     Ok(text)
 }
 
@@ -359,20 +358,20 @@ fn report_text(report: &Report) -> Result<String, Error> {
     let outcome = &report.outcome;
     let mut text = format!(
         "Resultado: {} · {}\n",
-        result_label(outcome.result),
+        ui::result_text(outcome.result),
         schedule::madrid(outcome.finished_at)?
     );
     let registro = outcome
         .registro_id
         .map_or(UNKNOWN.to_string(), |id| id.to_string());
     text += &format!("Registro: {registro}\n");
-    for (name, stats) in MARKET_NAMES.iter().zip(&outcome.markets) {
+    for (name, stats) in MARKETS.iter().zip(&outcome.markets) {
         text += &format!(
             "{name}: {} con precio, {} sin precio, {} avisos, total {}\n",
             stats.priced,
             stats.missing,
             stats.warnings,
-            euros(stats.total_cents)
+            ui::format_eur(stats.total_cents)
         );
     }
     if let Some(error) = outcome.error {
@@ -398,41 +397,8 @@ fn report_result(report: &Report) -> Result<(), Error> {
     }
 }
 
-fn session_label(session: Session) -> &'static str {
-    match session {
-        Session::Missing => "Sin sesión",
-        Session::Stored => "Sesión guardada",
-        Session::Expired => "Sesión caducada",
-        Session::Uncertain => "Renovación sin confirmar",
-    }
-}
-
-fn service_label(state: ServiceState) -> &'static str {
-    match state {
-        ServiceState::Absent => "No instalado",
-        ServiceState::Stopped => "Detenido",
-        ServiceState::Running => "Activo",
-        ServiceState::Unknown => "Desconocido",
-    }
-}
-
-fn result_label(result: ResultCode) -> &'static str {
-    match result {
-        ResultCode::Saved => "Guardado",
-        ResultCode::Partial => "Guardado parcial",
-        ResultCode::Failed => "Fallido",
-        ResultCode::Expired => "Sesión caducada",
-        ResultCode::Cancelled => "Cancelado",
-    }
-}
-
 fn issues_label(markets: &[MarketStats; 3]) -> String {
-    let affected: Vec<&str> = MARKET_NAMES
-        .iter()
-        .zip(markets)
-        .filter(|(_, stats)| stats.missing > 0 || stats.warnings > 0)
-        .map(|(name, _)| *name)
-        .collect();
+    let affected = ui::affected_markets(markets);
     if affected.is_empty() {
         String::new()
     } else {
@@ -444,15 +410,6 @@ fn time_label(at: Option<Timestamp>) -> Result<String, Error> {
     at.map_or(Ok(UNKNOWN.to_string()), schedule::madrid)
 }
 
-fn euros(cents: Option<i64>) -> String {
-    let Some(cents) = cents else {
-        return UNKNOWN.to_string();
-    };
-    let sign = if cents < 0 { "-" } else { "" };
-    let absolute = cents.unsigned_abs();
-    format!("{sign}{},{:02} €", absolute / 100, absolute % 100)
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
@@ -460,8 +417,7 @@ mod tests {
     use jiff::{SignedDuration, Timestamp};
 
     use super::{
-        Clock, IDLE, Scheduler, ServiceState, Snapshot, Step, euros, report_result, stamp,
-        status_text,
+        Clock, IDLE, Scheduler, ServiceState, Snapshot, Step, report_result, stamp, status_text,
     };
     use crate::{
         config::{Error, Session, Settings},
@@ -957,13 +913,5 @@ mod tests {
             )),
             Err(Error::Cancelled)
         );
-    }
-
-    #[test]
-    fn euros_format_cents_or_unknown() {
-        assert_eq!(euros(Some(1350)), "13,50 €");
-        assert_eq!(euros(Some(5)), "0,05 €");
-        assert_eq!(euros(Some(-120)), "-1,20 €");
-        assert_eq!(euros(None), "–");
     }
 }

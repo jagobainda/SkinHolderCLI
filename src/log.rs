@@ -11,15 +11,15 @@ const MARKETS: [&str; 3] = ["steam", "cs_float", "buff"];
 #[derive(Serialize)]
 struct Attempt {
     at: Timestamp,
-    result: &'static str,
+    result: ResultCode,
     issues: Vec<&'static str>,
-    error: Option<&'static str>,
+    error: Option<Error>,
 }
 
 #[derive(Serialize)]
 struct Failure {
     at: Timestamp,
-    error: &'static str,
+    error: Error,
 }
 
 pub(crate) fn record(paths: &Paths, outcome: &RunOutcome) -> Result<(), Error> {
@@ -43,49 +43,16 @@ fn attempt_line(outcome: &RunOutcome) -> Result<String, Error> {
         .collect();
     serde_json::to_string(&Attempt {
         at: outcome.finished_at,
-        result: result_code(outcome.result),
+        result: outcome.result,
         issues,
-        error: outcome.error.map(error_code),
+        error: outcome.error,
     })
     .map_err(|_| Error::Storage)
 }
 
 fn failure_line(now: Timestamp, error: Error) -> Result<String, Error> {
     let at = Timestamp::from_second(now.as_second()).map_err(|_| Error::Time)?;
-    serde_json::to_string(&Failure {
-        at,
-        error: error_code(error),
-    })
-    .map_err(|_| Error::Storage)
-}
-
-fn result_code(result: ResultCode) -> &'static str {
-    match result {
-        ResultCode::Saved => "saved",
-        ResultCode::Partial => "partial",
-        ResultCode::Failed => "failed",
-        ResultCode::Expired => "expired",
-        ResultCode::Cancelled => "cancelled",
-    }
-}
-
-fn error_code(error: Error) -> &'static str {
-    match error {
-        Error::InvalidUrl => "invalid_url",
-        Error::InvalidSettings => "invalid_settings",
-        Error::Storage => "storage",
-        Error::Busy => "busy",
-        Error::Credentials => "credentials",
-        Error::RateLimited => "rate_limited",
-        Error::Network => "network",
-        Error::Api => "api",
-        Error::Expired => "expired",
-        Error::Uncertain => "uncertain",
-        Error::Cancelled => "cancelled",
-        Error::Service => "service",
-        Error::Terminal => "terminal",
-        Error::Time => "time",
-    }
+    serde_json::to_string(&Failure { at, error }).map_err(|_| Error::Storage)
 }
 
 #[cfg(unix)]

@@ -411,7 +411,7 @@ mod platform {
     pub(super) fn check_file(metadata: &Metadata) -> Result<(), Error> {
         if metadata.uid() != effective_uid()?
             || metadata.mode() & 0o7177 != 0
-            || metadata.nlink() != 1
+            || metadata.nlink() > 1
         {
             return Err(Error::Storage);
         }

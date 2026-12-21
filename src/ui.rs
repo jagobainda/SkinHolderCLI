@@ -12,15 +12,15 @@ use ratatui::{
 use crate::{
     config::{Error, HOURS, Session},
     palette::{ColorMode, Palette},
-    registro::{MarketStats, Progress, Report, ResultCode, RunOutcome, Stage},
+    registro::{MarketStats, Progress, Report, ResultCode, Stage},
     schedule,
     service::{ServiceState, Snapshot},
 };
 
 use Constraint::{Fill, Length};
 
-const UNKNOWN: &str = "–";
-const MARKETS: [&str; 3] = ["Steam", "CSFloat", "Buff"];
+pub(crate) const UNKNOWN: &str = "–";
+pub(crate) const MARKETS: [&str; 3] = ["Steam", "CSFloat", "Buff"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
@@ -357,7 +357,7 @@ fn draw_registro_panel(frame: &mut Frame<'_>, area: Rect, snapshot: &Snapshot, p
                 ));
             }
 
-            let affected = affected_markets(&outcome);
+            let affected = affected_markets(&outcome.markets);
             if !affected.is_empty() {
                 let text = affected.join(", ");
                 lines.push(kv_line(
@@ -819,7 +819,7 @@ fn draw_result(frame: &mut Frame<'_>, window: Rect, report: &Report, palette: &P
         ));
     }
 
-    let affected = affected_markets(outcome);
+    let affected = affected_markets(&outcome.markets);
     if !affected.is_empty() {
         let text = format!("Afectados: {}", affected.join(", "));
         lines.push(Line::styled(clip_end(&text, inner_width), palette.warning));
@@ -994,32 +994,61 @@ fn session_span(session: Session, palette: &Palette) -> Span<'static> {
     bold(format!("● {text}"), color)
 }
 
-fn session_label(session: Session, palette: &Palette) -> (&'static str, Color) {
+pub(crate) fn session_text(session: Session) -> &'static str {
     match session {
-        Session::Missing => ("Sin sesión", palette.muted),
-        Session::Stored => ("Sesión guardada", palette.success),
-        Session::Uncertain => ("Renovación sin confirmar", palette.warning),
-        Session::Expired => ("Sesión caducada", palette.error),
+        Session::Missing => "Sin sesión",
+        Session::Stored => "Sesión guardada",
+        Session::Uncertain => "Renovación sin confirmar",
+        Session::Expired => "Sesión caducada",
     }
+}
+
+pub(crate) fn service_text(state: ServiceState) -> &'static str {
+    match state {
+        ServiceState::Absent => "No instalado",
+        ServiceState::Stopped => "Detenido",
+        ServiceState::Running => "Activo",
+        ServiceState::Unknown => "Desconocido",
+    }
+}
+
+pub(crate) fn result_text(code: ResultCode) -> &'static str {
+    match code {
+        ResultCode::Saved => "Guardado",
+        ResultCode::Partial => "Guardado parcial",
+        ResultCode::Failed => "Fallido",
+        ResultCode::Expired => "Sesión caducada",
+        ResultCode::Cancelled => "Cancelado",
+    }
+}
+
+fn session_label(session: Session, palette: &Palette) -> (&'static str, Color) {
+    let color = match session {
+        Session::Missing => palette.muted,
+        Session::Stored => palette.success,
+        Session::Uncertain => palette.warning,
+        Session::Expired => palette.error,
+    };
+    (session_text(session), color)
 }
 
 fn service_badge(state: ServiceState, palette: &Palette) -> (&'static str, Color) {
-    match state {
-        ServiceState::Absent => ("No instalado", palette.muted),
-        ServiceState::Stopped => ("Detenido", palette.warning),
-        ServiceState::Running => ("Activo", palette.success),
-        ServiceState::Unknown => ("Desconocido", palette.error),
-    }
+    let color = match state {
+        ServiceState::Absent => palette.muted,
+        ServiceState::Stopped => palette.warning,
+        ServiceState::Running => palette.success,
+        ServiceState::Unknown => palette.error,
+    };
+    (service_text(state), color)
 }
 
 fn result_badge(code: ResultCode, palette: &Palette) -> (&'static str, Color) {
-    match code {
-        ResultCode::Saved => ("Guardado", palette.success),
-        ResultCode::Partial => ("Guardado parcial", palette.warning),
-        ResultCode::Failed => ("Fallido", palette.error),
-        ResultCode::Expired => ("Sesión caducada", palette.error),
-        ResultCode::Cancelled => ("Cancelado", palette.warning),
-    }
+    let color = match code {
+        ResultCode::Saved => palette.success,
+        ResultCode::Partial | ResultCode::Cancelled => palette.warning,
+        ResultCode::Failed | ResultCode::Expired => palette.error,
+    };
+    (result_text(code), color)
 }
 
 fn stage_label(stage: Stage) -> &'static str {
@@ -1033,10 +1062,10 @@ fn stage_label(stage: Stage) -> &'static str {
     }
 }
 
-fn affected_markets(outcome: &RunOutcome) -> Vec<&'static str> {
+pub(crate) fn affected_markets(markets: &[MarketStats; 3]) -> Vec<&'static str> {
     MARKETS
         .into_iter()
-        .zip(outcome.markets)
+        .zip(markets)
         .filter(|(_, stats)| stats.missing > 0 || stats.warnings > 0)
         .map(|(name, _)| name)
         .collect()
@@ -1056,7 +1085,7 @@ fn format_madrid(at: Timestamp) -> String {
     schedule::madrid(at).unwrap_or_else(|_| UNKNOWN.to_string())
 }
 
-fn format_eur(total_cents: Option<i64>) -> String {
+pub(crate) fn format_eur(total_cents: Option<i64>) -> String {
     let Some(cents) = total_cents else {
         return UNKNOWN.to_string();
     };
