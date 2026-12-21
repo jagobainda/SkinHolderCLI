@@ -74,7 +74,8 @@ pub struct Settings { pub api_url: String, pub hours: Vec<u8> }
 pub enum Session { Missing, Stored, Expired, Uncertain }
 pub enum Error {
     InvalidUrl, InvalidSettings, Storage, Busy, Credentials, RateLimited,
-    Network, Api, Expired, Uncertain, Cancelled, Service, Terminal, Time
+    Network, Api, Expired, Uncertain, Cancelled, Service, Terminal, Time,
+    Holdings, Elevation
 }
 impl Error {
     pub fn message(self) -> &'static str
@@ -83,6 +84,7 @@ pub fn open() -> Result<Paths, Error>
 pub fn load(paths: &Paths) -> Result<Settings, Error>
 pub fn save_hours(paths: &Paths, hours: &[u8]) -> Result<Settings, Error>
 pub fn session(paths: &Paths) -> Result<Session, Error>
+pub(crate) fn settled_session(paths: &Paths) -> Result<(Settings, Session), Error>
 pub(crate) fn try_run_lock(paths: &Paths) -> Result<std::fs::File, Error>
 pub(crate) fn try_service_lock(paths: &Paths) -> Result<std::fs::File, Error>
 pub(crate) fn token_lock(paths: &Paths) -> Result<std::fs::File, Error>
@@ -93,7 +95,10 @@ Paths are directories. `open` resolves and secures them once per process entry.
 Settings implements Default (wire contract base URL and no hours). `load` defaults
 only on absence. `save_hours` validates, sorts and replaces just the hours in freshly
 read settings under the token lock. Session reports local storage without HTTP
-or exposing a secret. Error messages are fixed Spanish strings usable everywhere.
+or exposing a secret, with try_lock. `settled_session` reads settings and session
+under the blocking token lock for runs and the service reload. Error messages
+are fixed Spanish strings usable everywhere. Holdings covers zero or more than
+250 holdings and Elevation a Windows console without administrator rights.
 
 ### api.rs, prices.rs and registro.rs
 

@@ -32,7 +32,7 @@ TokenResponse:
 
 - `cli` sessions: 30 days idle, 365 days absolute from login. Each refresh moves the idle expiry, never past the absolute one.
 - Rotation: every successful refresh invalidates the previous refresh token. Presenting an old refresh token for an active session revokes the whole session (`token_reuse`). Two processes refreshing with the same token, or a lost refresh response followed by a retry with the old token, end the session. The CLI never retries a refresh with a token it already sent; it persists the new token before using the new access token.
-- On `401` from a protected call: refresh once under the token lock (reuse a token another process already rotated if the file changed), then repeat the call once. A `400`/`401` from refresh, or a second `401`, means the session is over: delete the stored token and report `session expired` (the service stops trying until a new login). Network errors, `429` and `5xx` on refresh keep the token.
+- On `401` from a protected call: refresh once under the token lock (reuse a token another process already rotated if the file changed), then repeat the call once. A `400`/`401` from refresh, or a second `401`, means the session is over: delete the stored token and report `session expired` (the service stops trying until a new login). Network errors, `429` and `5xx` on refresh keep the token, as ADR-0002 states: `pending` is cleared only on proven non-delivery or an explicit `429`; otherwise it stays set and the session needs a new login, because the old token is never sent twice.
 - The password is only used for the login request and is never stored, logged or written to the status file.
 
 ### Registro endpoints
