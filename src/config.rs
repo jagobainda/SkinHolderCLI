@@ -91,6 +91,9 @@ impl Error {
     }
 }
 
+#[cfg(windows)]
+pub(crate) use platform::powershell;
+
 pub fn open() -> Result<Paths, Error> {
     platform::open()
 }
@@ -526,17 +529,8 @@ mod platform {
 
     pub(super) fn open() -> Result<Paths, Error> {
         let path = absolute_env_path("ProgramData")?.join("SkinHolderCLI");
-        let powershell =
-            absolute_env_path("SystemRoot")?.join("System32/WindowsPowerShell/v1.0/powershell.exe");
-        let output = process::Command::new(powershell)
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                SECURE_DIRECTORY,
-            ])
+        let output = powershell(SECURE_DIRECTORY)?
             .env("SKINHOLDER_CLI_PROFILE_PATH", &path)
-            .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|_| Error::Storage)?;
         match output.status.code() {
@@ -549,6 +543,16 @@ mod platform {
             config: path.clone(),
             state: path,
         })
+    }
+
+    pub(crate) fn powershell(script: &str) -> Result<process::Command, Error> {
+        let program =
+            absolute_env_path("SystemRoot")?.join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        let mut command = process::Command::new(program);
+        command
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .creation_flags(CREATE_NO_WINDOW);
+        Ok(command)
     }
 
     fn absolute_env_path(name: &str) -> Result<PathBuf, Error> {

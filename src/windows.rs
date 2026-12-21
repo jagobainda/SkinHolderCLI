@@ -1,6 +1,6 @@
 use std::{
     env,
-    ffi::OsString,
+    ffi::OsStr,
     fs,
     path::PathBuf,
     sync::{Arc, OnceLock},
@@ -10,9 +10,9 @@ use std::{
 
 use windows_service::{
     service::{
-        Service, ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl,
-        ServiceExitCode, ServiceInfo, ServiceStartType, ServiceState as ScmState, ServiceStatus,
-        ServiceType,
+        Service, ServiceAccess, ServiceConfig, ServiceControl, ServiceControlAccept,
+        ServiceErrorControl, ServiceExitCode, ServiceInfo, ServiceStartType,
+        ServiceState as ScmState, ServiceStatus, ServiceType,
     },
     service_control_handler::{self, ServiceControlHandlerResult, ServiceStatusHandle},
     service_dispatcher,
@@ -37,6 +37,9 @@ const NEEDS_ADMIN: &str =
     "install y uninstall requieren una consola de administrador y el ejecutable en Program Files";
 const FOREIGN_SERVICE: &str =
     "ya existe otro servicio SkinHolderCLI: desinstálalo antes de instalar";
+const LOCAL_SYSTEM: &str = "LocalSystem";
+const PROGRAM_FILES: &str = "[Environment]::GetFolderPath('ProgramFiles')";
+const ESCAPED: [char; 5] = ['"', ' ', '\n', '\t', '\u{b}'];
 
 pub(crate) fn run() -> Result<(), Error> {
     match service_dispatcher::start(NAME, service_main) {
@@ -57,9 +60,8 @@ pub(crate) fn install() -> Result<(), Error> {
     let access = ServiceAccess::QUERY_CONFIG | ServiceAccess::QUERY_STATUS | ServiceAccess::START;
     let service = match manager.open_service(NAME, access) {
         Ok(service) => {
-            let command = OsString::from(format!("\"{}\" run", executable.display()));
             let config = service.query_config().map_err(|_| Error::Service)?;
-            if config.executable_path.as_os_str() != command {
+            if !ours(&config, &executable) {
                 return Err(explain(FOREIGN_SERVICE));
             }
             service
@@ -129,7 +131,7 @@ fn host() {
     let control_stop = stop.clone();
     let control_handle = Arc::clone(&shared);
     let registered = service_control_handler::register(NAME, move |control| match control {
-        ServiceControl::Stop => {
+        ServiceControl::Stop | ServiceControl::Shutdown => {
             control_stop.request();
             if let Some(handle) = control_handle.get() {
                 report(handle, ScmState::StopPending, 1, STOP_HINT);
@@ -175,7 +177,7 @@ fn set_status(
     exit_code: ServiceExitCode,
 ) {
     let controls_accepted = if state == ScmState::Running {
-        ServiceControlAccept::STOP
+        ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN
     } else {
         ServiceControlAccept::empty()
     };
@@ -190,14 +192,14 @@ fn set_status(
     });
 }
 
-fn service_info(executable: PathBuf) -> ServiceInfo {
+fn service_info(executable: String) -> ServiceInfo {
     ServiceInfo {
         name: NAME.into(),
         display_name: DISPLAY_NAME.into(),
         service_type: ServiceType::OWN_PROCESS,
         start_type: ServiceStartType::AutoStart,
         error_control: ServiceErrorControl::Normal,
-        executable_path: executable,
+        executable_path: PathBuf::from(executable),
         launch_arguments: vec!["run".into()],
         dependencies: Vec::new(),
         account_name: None,
@@ -205,14 +207,30 @@ fn service_info(executable: PathBuf) -> ServiceInfo {
     }
 }
 
-fn executable() -> Result<PathBuf, Error> {
+fn ours(config: &ServiceConfig, executable: &str) -> bool {
+    config.executable_path.as_os_str() == OsStr::new(&launch_command(executable))
+        && config.service_type == ServiceType::OWN_PROCESS
+        && config.start_type == ServiceStartType::AutoStart
+        && config
+            .account_name
+            .as_deref()
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| name.eq_ignore_ascii_case(LOCAL_SYSTEM))
+}
+
+fn launch_command(executable: &str) -> String {
+    if executable.contains(ESCAPED) {
+        format!("\"{executable}\" run")
+    } else {
+        format!("{executable} run")
+    }
+}
+
+fn executable() -> Result<String, Error> {
     let path = env::current_exe()
         .and_then(fs::canonicalize)
         .map_err(|_| Error::Service)?;
-    let root = env::var_os("ProgramFiles")
-        .and_then(|root| fs::canonicalize(root).ok())
-        .ok_or(Error::Service)?;
-    if !path.starts_with(&root) {
+    if !path.starts_with(program_files()?) {
         return Err(explain(NEEDS_ADMIN));
     }
     let text = path.to_str().ok_or(Error::Service)?;
@@ -220,7 +238,22 @@ fn executable() -> Result<PathBuf, Error> {
         .strip_prefix(r"\\?\")
         .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
         .unwrap_or(text);
-    Ok(PathBuf::from(plain))
+    Ok(plain.to_string())
+}
+
+fn program_files() -> Result<PathBuf, Error> {
+    let output = config::powershell(PROGRAM_FILES)?
+        .output()
+        .map_err(|_| Error::Service)?;
+    if !output.status.success() {
+        return Err(Error::Service);
+    }
+    let root = String::from_utf8(output.stdout).map_err(|_| Error::Service)?;
+    let root = PathBuf::from(root.trim_end_matches(['\r', '\n']));
+    if !root.is_absolute() {
+        return Err(Error::Service);
+    }
+    fs::canonicalize(root).map_err(|_| Error::Service)
 }
 
 fn current_state(service: &Service) -> Result<ScmState, Error> {
@@ -248,5 +281,82 @@ fn code(error: &windows_service::Error) -> Option<i32> {
     match error {
         windows_service::Error::Winapi(error) => error.raw_os_error(),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use windows_service::service::{
+        ServiceConfig, ServiceErrorControl, ServiceStartType, ServiceType,
+    };
+
+    use super::{launch_command, ours, program_files};
+
+    const INSTALLED: &str = r"C:\Program Files\SkinHolderCLI\skinholder-cli.exe";
+
+    fn config(command: &str) -> ServiceConfig {
+        ServiceConfig {
+            service_type: ServiceType::OWN_PROCESS,
+            start_type: ServiceStartType::AutoStart,
+            error_control: ServiceErrorControl::Normal,
+            executable_path: PathBuf::from(command),
+            load_order_group: None,
+            tag_id: 0,
+            dependencies: Vec::new(),
+            account_name: Some("LocalSystem".into()),
+            display_name: "SkinHolder CLI".into(),
+        }
+    }
+
+    #[test]
+    fn program_files_comes_from_the_known_folder() {
+        let root = program_files().unwrap();
+
+        assert!(root.is_dir());
+        assert!(root.ends_with("Program Files"));
+    }
+
+    #[test]
+    fn launch_command_quotes_only_paths_that_windows_service_escapes() {
+        assert_eq!(
+            launch_command(INSTALLED),
+            r#""C:\Program Files\SkinHolderCLI\skinholder-cli.exe" run"#
+        );
+        assert_eq!(
+            launch_command(r"D:\Apps\skinholder-cli.exe"),
+            r"D:\Apps\skinholder-cli.exe run"
+        );
+    }
+
+    #[test]
+    fn existing_service_must_match_command_type_start_and_account() {
+        let command = launch_command(INSTALLED);
+        assert!(ours(&config(&command), INSTALLED));
+
+        let plain = r"D:\Apps\skinholder-cli.exe";
+        assert!(ours(&config(&launch_command(plain)), plain));
+
+        let mut local_system = config(&command);
+        local_system.account_name = Some("localsystem".into());
+        assert!(ours(&local_system, INSTALLED));
+
+        let mut changed = vec![config(&format!("\"{INSTALLED}\" other"))];
+        let mut manual = config(&command);
+        manual.start_type = ServiceStartType::OnDemand;
+        changed.push(manual);
+        let mut shared = config(&command);
+        shared.service_type = ServiceType::SHARE_PROCESS;
+        changed.push(shared);
+        let mut user = config(&command);
+        user.account_name = Some(r".\someone".into());
+        changed.push(user);
+        let mut unnamed = config(&command);
+        unnamed.account_name = None;
+        changed.push(unnamed);
+        for config in changed {
+            assert!(!ours(&config, INSTALLED), "{config:?}");
+        }
     }
 }
