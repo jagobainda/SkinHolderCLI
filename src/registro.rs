@@ -117,7 +117,7 @@ pub struct Running {
 pub fn running(paths: &Paths) -> Option<Running> {
     let path = paths.state.join(PROGRESS_FILE);
     fs::symlink_metadata(&path).ok()?;
-    match config::try_progress_lock(paths) {
+    match config::try_shared_progress_lock(paths) {
         Ok(_stale) => {
             let _ = fs::remove_file(&path);
             return None;
@@ -145,8 +145,9 @@ impl Tracker<'_> {
             ..self.running.get()
         };
         self.running.set(running);
-        if self.published {
-            let _ = config::write_json(&self.paths.state.join(PROGRESS_FILE), &running);
+        let file = self.paths.state.join(PROGRESS_FILE);
+        if self.published && config::write_json(&file, &running).is_err() {
+            let _ = fs::remove_file(&file);
         }
         (self.progress)(Progress { stage, done, total });
     }
@@ -244,7 +245,9 @@ fn run(
     };
     let state_saved = config::write_json(&paths.state.join(STATE_FILE), &outcome).is_ok();
     let logged = log::record(paths, &outcome).is_ok();
-    let _ = fs::remove_file(paths.state.join(PROGRESS_FILE));
+    if tracker.published {
+        let _ = fs::remove_file(paths.state.join(PROGRESS_FILE));
+    }
     Ok(Report {
         outcome,
         state_saved,
@@ -1057,9 +1060,14 @@ mod tests {
         assert_eq!(running(paths), None);
         assert!(!file.exists());
         drop(login);
+        let other_reader = config::try_shared_progress_lock(paths).unwrap();
+        write(&progress(3, 28));
+        assert_eq!(running(paths), None);
+        assert!(!file.exists());
+        drop(other_reader);
         write(&progress(3, 28));
 
-        let held = config::try_progress_lock(paths).unwrap();
+        let held = config::progress_lock(paths).unwrap();
         assert_eq!(
             running(paths),
             Some(Running {
@@ -1110,7 +1118,7 @@ mod tests {
 
         assert_eq!(session(paths), Err(Error::Busy));
 
-        let writer = config::try_progress_lock(paths).unwrap();
+        let writer = config::progress_lock(paths).unwrap();
         config::atomic_write(
             &paths.state.join(PROGRESS_FILE),
             br#"{"owner":"service","stage":"session","done":0,"total":0,"started_at":"2026-12-21T09:00:00Z","steam_stopped":false}"#,

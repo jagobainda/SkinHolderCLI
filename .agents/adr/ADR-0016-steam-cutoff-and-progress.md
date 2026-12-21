@@ -33,18 +33,18 @@ connections opened at the start stayed in CLOSE-WAIT until the end.
   [architecture](../architecture.md), with [atomic replacement](ADR-0009-settings.md)
   and [private permissions](ADR-0003-storage.md). Right after the session
   check it takes `progress.lock` with a blocking lock and keeps it to the
-  end. It writes the file then and on every progress event, and removes it
-  after the state and log writes, before releasing both locks. Without
-  `progress.lock` it publishes nothing. Write and removal failures are
+  end. It writes the file then and on every progress event, removes it when
+  a write fails, and removes it after the state and log writes, before
+  releasing both locks. Without `progress.lock` it publishes nothing. Write and removal failures are
   ignored, because progress is advisory and must never fail a recording.
   It holds counters, stage, owner, start time and the cutoff flag only, never
   URLs, item names, tokens or remote text.
 - **Reading progress.** `registro::running` returns None when the file is
-  absent. Only when it exists does it probe `progress.lock` with try_lock,
-  never `run.lock`, so a reader can never make a run, a login or a service
-  slot fail with Busy. A free lock means a stale file from a killed process
-  or a finished run: the reader removes it while it holds the lock and
-  returns None. A writer that starts meanwhile only waits for that removal,
+  absent. Only when it exists does it probe `progress.lock` with a shared
+  try_lock, never `run.lock`, so a reader can never make a run, a login or a
+  service slot fail with Busy, and readers never block each other. A free
+  lock means a stale file from a killed process or a finished run: the
+  reader removes it while it holds the shared lock and returns None. A writer that starts meanwhile only waits for that removal,
   and a login, which holds `run.lock` but not `progress.lock`, is never shown
   as a recording. Any read, validation or lock error also yields None, so an
   invalid file never fails a reader after the profile opened. Values with
@@ -53,8 +53,12 @@ connections opened at the start stayed in CLOSE-WAIT until the end.
   them and they change no record.
 - **Session during a renewal.** When `token.lock` is busy and a recording is
   in progress, the snapshot reports the session as stored instead of failing:
-  the recording only started with a stored session. Without a recording,
-  `status` keeps reporting Busy as in [ADR-0015](ADR-0015-review-hardening.md).
+  the recording only started with a stored session. This can show a stored
+  session for one refresh after the recording expired it or after it ended
+  and a login took the lock. The display is advisory and the next refresh
+  corrects it, so a new session state is not worth adding. Without a
+  recording, `status` keeps reporting Busy as in
+  [ADR-0015](ADR-0015-review-hardening.md).
 - **Refresh.** While another process records, the TUI refreshes its
   snapshot every 2 s instead of 60 s, and `r` explains who is recording
   instead of starting a run. A socket IPC or reading the journal were

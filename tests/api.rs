@@ -386,11 +386,12 @@ fn api_connections_close_as_soon_as_each_response_is_read() {
         let deadline = Instant::now() + Duration::from_secs(10);
         for _ in 0..3 {
             let mut stream = loop {
+                if Instant::now() >= deadline {
+                    return;
+                }
                 match listener.accept() {
                     Ok((stream, _)) => break stream,
-                    Err(error)
-                        if error.kind() == ErrorKind::WouldBlock && Instant::now() < deadline =>
-                    {
+                    Err(error) if error.kind() == ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(10))
                     }
                     Err(_) => return,

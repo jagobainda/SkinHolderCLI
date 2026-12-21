@@ -156,8 +156,10 @@ pub(crate) fn progress_lock(paths: &Paths) -> Result<File, Error> {
     lock(paths, "progress.lock")
 }
 
-pub(crate) fn try_progress_lock(paths: &Paths) -> Result<File, Error> {
-    try_lock(paths, "progress.lock")
+pub(crate) fn try_shared_progress_lock(paths: &Paths) -> Result<File, Error> {
+    let file = lock_file(paths, "progress.lock")?;
+    file.try_lock_shared().map_err(busy)?;
+    Ok(file)
 }
 
 fn lock(paths: &Paths, name: &str) -> Result<File, Error> {
@@ -168,11 +170,15 @@ fn lock(paths: &Paths, name: &str) -> Result<File, Error> {
 
 fn try_lock(paths: &Paths, name: &str) -> Result<File, Error> {
     let file = lock_file(paths, name)?;
-    file.try_lock().map_err(|error| match error {
+    file.try_lock().map_err(busy)?;
+    Ok(file)
+}
+
+fn busy(error: TryLockError) -> Error {
+    match error {
         TryLockError::WouldBlock => Error::Busy,
         TryLockError::Error(_) => Error::Storage,
-    })?;
-    Ok(file)
+    }
 }
 
 fn lock_file(paths: &Paths, name: &str) -> Result<File, Error> {
