@@ -1,0 +1,37 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Name and checksum the binaries
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          mv skinholder-cli skinholder-cli-linux-x86_64
+          mv skinholder-cli.exe skinholder-cli-windows-x86_64.exe
+          sha256sum skinholder-cli-linux-x86_64 skinholder-cli-windows-x86_64.exe > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Publish the release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" skinholder-cli-linux-x86_64 skinholder-cli-windows-x86_64.exe SHA256SUMS --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
