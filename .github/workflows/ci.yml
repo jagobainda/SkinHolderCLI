@@ -1,0 +1,164 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit
+
+  linux:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      BINARY: target/x86_64-unknown-linux-musl/release/skinholder-cli
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-unknown-linux-musl
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools binutils
+      - run: cargo build --locked --release --target x86_64-unknown-linux-musl
+      - name: Check static ELF
+        run: |
+          set -euo pipefail
+          headers=$(LC_ALL=C readelf -hW "$BINARY")
+          program=$(LC_ALL=C readelf -lW "$BINARY")
+          dynamic=$(LC_ALL=C readelf -dW "$BINARY")
+          grep -q 'ELF64' <<<"$headers"
+          grep -q 'X86-64' <<<"$headers"
+          if grep -Eq 'INTERP|Requesting program interpreter' <<<"$program" || grep -q '(NEEDED)' <<<"$dynamic"; then exit 1; fi
+      - name: Install as a systemd service
+        run: |
+          set -euo pipefail
+          sudo install -o root -g root -m 0755 "$BINARY" /usr/local/bin/skinholder-cli
+          if skinholder-cli install; then exit 1; fi
+          sudo /usr/local/bin/skinholder-cli install
+      - name: Verify the running service
+        run: |
+          set -euo pipefail
+          sleep 3
+          test "$(systemctl is-enabled skinholder-cli)" = enabled
+          test "$(systemctl is-active skinholder-cli)" = active
+          test "$(systemctl show -p User --value skinholder-cli)" = "$USER"
+          test "$(systemctl show -p NRestarts --value skinholder-cli)" = 0
+          pid=$(systemctl show -p MainPID --value skinholder-cli)
+          test "$(ps -o uid= -p "$pid" | tr -d ' ')" = "$(id -u)"
+          test "$(stat -c '%U %a' /etc/systemd/system/skinholder-cli.service)" = "root 644"
+          test "$(stat -c '%U %a' "$HOME/.config/skinholder-cli")" = "$USER 700"
+          test "$(stat -c '%U %a' "$HOME/.local/state/skinholder-cli")" = "$USER 700"
+          status=$(skinholder-cli status)
+          echo "$status"
+          grep -qx 'Sesión: Sin sesión' <<<"$status"
+          grep -qx 'Servicio: Activo' <<<"$status"
+      - name: Uninstall promptly
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          sudo /usr/local/bin/skinholder-cli uninstall
+          test $(( $(date +%s) - start )) -lt 10
+          test ! -e /etc/systemd/system/skinholder-cli.service
+          test "$(systemctl show -p LoadState --value skinholder-cli)" = not-found
+          test -x /usr/local/bin/skinholder-cli
+          test -d "$HOME/.config/skinholder-cli"
+          skinholder-cli status | grep -qx 'Servicio: No instalado'
+      - name: Clean up
+        if: always()
+        run: sudo /usr/local/bin/skinholder-cli uninstall || true
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@v7
+        with:
+          name: skinholder-cli-linux-x86_64
+          path: ${{ env.BINARY }}
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      BINARY: target/x86_64-pc-windows-msvc/release/skinholder-cli.exe
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - run: cargo build --locked --release --target x86_64-pc-windows-msvc
+      - name: Install as a Windows service
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $dir = Join-Path $env:ProgramFiles 'SkinHolderCLI'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item $env:BINARY (Join-Path $dir 'skinholder-cli.exe')
+          & (Join-Path $dir 'skinholder-cli.exe') install
+      - name: Verify the running service
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          $exe = Join-Path $env:ProgramFiles 'SkinHolderCLI\skinholder-cli.exe'
+          Start-Sleep -Seconds 3
+          sc.exe query SkinHolderCLI
+          $service = Get-CimInstance Win32_Service -Filter "Name='SkinHolderCLI'"
+          if ($service.State -ne 'Running' -or $service.StartMode -ne 'Auto' -or $service.StartName -ne 'LocalSystem') { throw "unexpected service: $($service | Format-List | Out-String)" }
+          if ($service.PathName -ne "`"$exe`" run") { throw "unexpected command: $($service.PathName)" }
+          $acl = Get-Acl (Join-Path $env:ProgramData 'SkinHolderCLI')
+          $owner = ([System.Security.Principal.NTAccount]$acl.Owner).Translate([System.Security.Principal.SecurityIdentifier]).Value
+          $sids = @($acl.Access | ForEach-Object { $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } | Sort-Object -Unique)
+          if (-not $acl.AreAccessRulesProtected -or $owner -ne 'S-1-5-32-544' -or ($sids -join ',') -ne 'S-1-5-18,S-1-5-32-544') { throw "unexpected ACL: $($acl | Format-List | Out-String)" }
+          $status = & $exe status
+          $status
+          if ($status -notcontains 'Sesión: Sin sesión' -or $status -notcontains 'Servicio: Activo') { throw 'unexpected status' }
+      - name: Uninstall promptly
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          $exe = Join-Path $env:ProgramFiles 'SkinHolderCLI\skinholder-cli.exe'
+          $elapsed = Measure-Command { & $exe uninstall }
+          if ($elapsed.TotalSeconds -ge 10) { throw "slow uninstall: $elapsed" }
+          for ($i = 0; $i -lt 20 -and (Get-Service SkinHolderCLI -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
+          if (Get-Service SkinHolderCLI -ErrorAction SilentlyContinue) { throw 'service still registered' }
+          if (-not (Test-Path $exe)) { throw 'binary removed' }
+          $status = & $exe status
+          if ($status -notcontains 'Servicio: No instalado') { throw 'unexpected status' }
+      - name: Clean up
+        if: always()
+        run: |
+          $exe = Join-Path $env:ProgramFiles 'SkinHolderCLI\skinholder-cli.exe'
+          if (Test-Path $exe) { & $exe uninstall }
+          exit 0
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@v7
+        with:
+          name: skinholder-cli-windows-x86_64
+          path: ${{ env.BINARY }}
+          if-no-files-found: error
