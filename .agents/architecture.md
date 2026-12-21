@@ -222,7 +222,8 @@ impl Palette {
 ```
 
 `Color` is ratatui::style::Color. `ui` renders immutable input with masked length.
-Use [ui.md](ui.md) for all screens and keys.
+Use [ui.md](ui.md) for all screens and keys. `ui` also owns the Spanish state
+labels and the EUR format that `status` and `run-once` print.
 
 ```rust
 pub enum Field { Url, Username, Password }
