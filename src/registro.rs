@@ -107,8 +107,8 @@ fn run(
 ) -> Result<Report, Error> {
     let _lock = config::try_run_lock(paths)?;
     api::check_stop(stop)?;
-    let settings = config::load(paths)?;
-    match config::session(paths)? {
+    let (settings, session) = config::settled_session(paths)?;
+    match session {
         Session::Stored => (),
         Session::Missing => return Err(Error::Credentials),
         Session::Expired => return Err(Error::Expired),
@@ -174,7 +174,7 @@ fn record_prices(
     let holdings = api.items()?;
     api::check_stop(stop)?;
     if holdings.is_empty() || holdings.len() > HOLDINGS_LIMIT {
-        return Err(Error::Api);
+        return Err(Error::Holdings);
     }
     let total = holdings.len() as u32;
     report(Stage::CsFloat, 0, 0);
@@ -219,7 +219,7 @@ mod test_profile;
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, thread, time::Duration};
 
     use serde_json::{Value, json};
 
@@ -393,6 +393,7 @@ mod tests {
             [Some(300), Some(230), None]
         );
         assert_eq!(failed.result, ResultCode::Failed);
+        assert_eq!(failed.error, Some(Error::Holdings));
         assert_eq!(failed.last_saved_at, Some(saved.finished_at));
         assert_eq!(failed.registro_id, None);
         assert_eq!(failed.markets, [MarketStats::EMPTY; 3]);
@@ -431,6 +432,57 @@ mod tests {
         assert_eq!(outcome.registro_id, None);
         assert_eq!(outcome.markets.map(|market| market.total_cents), [None; 3]);
         assert_eq!(server.request_count(), 8);
+    }
+
+    fn holdings_run(holdings: String) -> (RunOutcome, usize) {
+        let profile = Profile::new();
+        let server = Server::start(move |request| {
+            Some(match request.line.as_str() {
+                "POST /auth/login HTTP/1.1" => tokens("initial", "refresh-0"),
+                "POST /auth/refresh HTTP/1.1" => tokens("access", "refresh-1"),
+                "GET /UserItems HTTP/1.1" => reply(200, &holdings),
+                _ => panic!("rejected holdings made another request"),
+            })
+        });
+        api::login(&profile.paths, &server.base, "name", "password").unwrap();
+        let held = config::token_lock(&profile.paths).unwrap();
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            drop(held);
+        });
+        let locations = setup(&server);
+
+        let report = run(
+            &profile.paths,
+            &Stop::default(),
+            &|_| {},
+            &markets(&locations),
+        );
+
+        release.join().unwrap();
+        (report.unwrap().outcome, server.request_count())
+    }
+
+    #[test]
+    fn a_held_token_lock_delays_the_session_read_and_empty_holdings_fail_clearly() {
+        let (outcome, requests) = holdings_run("[]".to_string());
+
+        assert_eq!(outcome.result, ResultCode::Failed);
+        assert_eq!(outcome.error, Some(Error::Holdings));
+        assert_eq!(requests, 3);
+    }
+
+    #[test]
+    fn more_than_250_holdings_fail_clearly_without_prices() {
+        let holdings: Vec<Value> = (0..=HOLDINGS_LIMIT)
+            .map(|id| json!({"itemId": id, "marketHashName": format!("item {id}")}))
+            .collect();
+
+        let (outcome, requests) = holdings_run(Value::from(holdings).to_string());
+
+        assert_eq!(outcome.error, Some(Error::Holdings));
+        assert_eq!(outcome.markets, [MarketStats::EMPTY; 3]);
+        assert_eq!(requests, 3);
     }
 
     #[test]

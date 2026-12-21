@@ -278,8 +278,7 @@ impl Files {
         self.stamps = None;
         self.settings = None;
         self.session = Session::Missing;
-        let settings = config::load(paths)?;
-        let session = config::session(paths)?;
+        let (settings, session) = config::settled_session(paths)?;
         self.stamps = Some(stamps);
         self.settings = Some(settings);
         self.session = session;

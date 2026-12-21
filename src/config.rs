@@ -62,6 +62,8 @@ pub enum Error {
     Service,
     Terminal,
     Time,
+    Holdings,
+    Elevation,
 }
 
 impl Error {
@@ -81,6 +83,8 @@ impl Error {
             Self::Service => "Error del servicio",
             Self::Terminal => "Error del terminal",
             Self::Time => "Error de zona horaria",
+            Self::Holdings => "La cartera debe tener entre 1 y 250 artículos",
+            Self::Elevation => "Ejecuta skinholder-cli desde una consola de administrador",
         }
     }
 }
@@ -113,9 +117,18 @@ pub fn save_hours(paths: &Paths, hours: &[u8]) -> Result<Settings, Error> {
 }
 
 pub fn session(paths: &Paths) -> Result<Session, Error> {
-    let _lock = try_token_lock(paths)?;
+    let lock = try_token_lock(paths)?;
+    locked_session(paths, lock).map(|(_, session)| session)
+}
+
+pub(crate) fn settled_session(paths: &Paths) -> Result<(Settings, Session), Error> {
+    locked_session(paths, token_lock(paths)?)
+}
+
+fn locked_session(paths: &Paths, _lock: File) -> Result<(Settings, Session), Error> {
     let settings = load(paths)?;
-    crate::api::stored_session(paths, &settings.api_url)
+    let session = crate::api::stored_session(paths, &settings.api_url)?;
+    Ok((settings, session))
 }
 
 pub(crate) fn try_run_lock(paths: &Paths) -> Result<File, Error> {
@@ -448,6 +461,7 @@ mod platform {
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const NOT_ELEVATED: i32 = 2;
 
     const SECURE_DIRECTORY: &str = r#"
 & {
@@ -458,7 +472,7 @@ mod platform {
     $system = $sidType::new('S-1-5-18')
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = [Security.Principal.WindowsPrincipal]::new($identity)
-    if (!$identity.IsSystem -and !$principal.IsInRole($admin)) { exit 1 }
+    if (!$identity.IsSystem -and !$principal.IsInRole($admin)) { exit 2 }
     if ($identity.Owner -ne $admin -and $identity.Owner -ne $system) { exit 1 }
     $programData = [Environment]::GetFolderPath('CommonApplicationData')
     if ($Path -ine [IO.Path]::Combine($programData, 'SkinHolderCLI')) { exit 1 }
@@ -523,8 +537,10 @@ mod platform {
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map_err(|_| Error::Storage)?;
-        if !output.status.success() {
-            return Err(Error::Storage);
+        match output.status.code() {
+            Some(0) => (),
+            Some(NOT_ELEVATED) => return Err(Error::Elevation),
+            _ => return Err(Error::Storage),
         }
         check_directory(&fs::symlink_metadata(&path).map_err(|_| Error::Storage)?)?;
         Ok(Paths {

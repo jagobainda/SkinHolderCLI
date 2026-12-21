@@ -100,6 +100,8 @@ fn defaults_and_error_messages_are_configured() {
         Error::Service,
         Error::Terminal,
         Error::Time,
+        Error::Holdings,
+        Error::Elevation,
     ] {
         assert!(!error.message().is_empty(), "{error:?}");
     }
@@ -147,7 +149,7 @@ fn binary_status_prints_local_state_or_a_fixed_error() {
                 .and_then(|message| message.strip_suffix('\n'))
                 .unwrap_or_default();
             assert!(
-                [Error::Storage, Error::Service]
+                [Error::Storage, Error::Service, Error::Elevation]
                     .iter()
                     .any(|error| error.message() == message),
                 "{stderr}"
