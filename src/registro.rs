@@ -2,7 +2,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    api::{self, Api, Price},
+    api::{self, Api, Created, Price},
     config::{self, Error, Paths, Session},
     log,
     prices::{Feeds, MarketUrls, Steam},
@@ -131,7 +131,7 @@ fn run(
                 } else {
                     ResultCode::Saved
                 },
-                registro_id: Some(registro_id),
+                registro_id,
                 markets,
                 error: None,
             }
@@ -165,7 +165,7 @@ fn record_prices(
     progress: &dyn Fn(Progress),
     urls: &MarketUrls<'_>,
     markets: &mut [MarketStats; 3],
-) -> Result<(i64, [Option<i64>; 3]), Error> {
+) -> Result<Created, Error> {
     let mut steam = Steam::new(urls.steam);
     let report = |stage, done, total| progress(Progress { stage, done, total });
     report(Stage::Session, 0, 0);
@@ -429,6 +429,42 @@ mod tests {
         assert_eq!(outcome.result, ResultCode::Failed);
         assert_eq!(outcome.error, Some(Error::Network));
         assert_eq!(outcome.registro_id, None);
+        assert_eq!(outcome.markets.map(|market| market.total_cents), [None; 3]);
+        assert_eq!(server.request_count(), 8);
+    }
+
+    #[test]
+    fn created_registro_with_an_unreadable_receipt_still_counts_as_saved() {
+        let profile = Profile::new();
+        let server = Server::start(|request| {
+            Some(match request.line.as_str() {
+                "POST /auth/login HTTP/1.1" => tokens("initial", "refresh-0"),
+                "POST /auth/refresh HTTP/1.1" => tokens("access", "refresh-1"),
+                "GET /UserItems HTTP/1.1" => reply(200, ITEM),
+                "GET /rate HTTP/1.1" => reply(200, r#"{"data":{"eur":0.92}}"#),
+                "GET /csfloat HTTP/1.1" => reply(200, "[]"),
+                "GET /buff HTTP/1.1" => reply(200, "{}"),
+                line if line.starts_with("GET /steam?") => reply(200, "null"),
+                "POST /Registros HTTP/1.1" => reply(201, "<html>"),
+                _ => panic!("unexpected local request"),
+            })
+        });
+        api::login(&profile.paths, &server.base, "name", "password").unwrap();
+        let locations = setup(&server);
+
+        let outcome = run(
+            &profile.paths,
+            &Stop::default(),
+            &|_| {},
+            &markets(&locations),
+        )
+        .unwrap()
+        .outcome;
+
+        assert_eq!(outcome.result, ResultCode::Partial);
+        assert_eq!(outcome.error, None);
+        assert_eq!(outcome.registro_id, None);
+        assert_eq!(outcome.last_saved_at, Some(outcome.finished_at));
         assert_eq!(outcome.markets.map(|market| market.total_cents), [None; 3]);
         assert_eq!(server.request_count(), 8);
     }

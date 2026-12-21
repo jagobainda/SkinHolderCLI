@@ -12,7 +12,7 @@ use ratatui::{
 use crate::{
     config::{Error, HOURS, Session},
     palette::{ColorMode, Palette},
-    registro::{MarketStats, Progress, Report, ResultCode, Stage},
+    registro::{MarketStats, Progress, Report, ResultCode, RunOutcome, Stage},
     schedule,
     service::{ServiceState, Snapshot},
 };
@@ -21,6 +21,7 @@ use Constraint::{Fill, Length};
 
 pub(crate) const UNKNOWN: &str = "–";
 pub(crate) const MARKETS: [&str; 3] = ["Steam", "CSFloat", "Buff"];
+pub(crate) const MISSING_RECEIPT: &str = "Aviso: registro creado sin recibo de la API";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
@@ -825,7 +826,10 @@ fn draw_result(frame: &mut Frame<'_>, window: Rect, report: &Report, palette: &P
         lines.push(Line::styled(clip_end(&text, inner_width), palette.warning));
     }
 
-    let warning_count = usize::from(!report.state_saved) + usize::from(!report.logged);
+    let missing_receipt = missing_receipt(outcome);
+    let warning_count = usize::from(missing_receipt)
+        + usize::from(!report.state_saved)
+        + usize::from(!report.logged);
     let space_for_markets = usize::from(inner.height).saturating_sub(lines.len() + warning_count);
     if space_for_markets >= 3 {
         if space_for_markets >= 5 {
@@ -836,6 +840,12 @@ fn draw_result(frame: &mut Frame<'_>, window: Rect, report: &Report, palette: &P
         }
     }
 
+    if missing_receipt {
+        lines.push(Line::styled(
+            clip_end(MISSING_RECEIPT, inner_width),
+            palette.warning,
+        ));
+    }
     if !report.state_saved {
         lines.push(Line::styled(
             clip_end("Aviso: estado local no guardado", inner_width),
@@ -1060,6 +1070,11 @@ fn stage_label(stage: Stage) -> &'static str {
         Stage::Steam => "Consultando precios de Steam",
         Stage::Saving => "Guardando registro",
     }
+}
+
+pub(crate) fn missing_receipt(outcome: &RunOutcome) -> bool {
+    matches!(outcome.result, ResultCode::Saved | ResultCode::Partial)
+        && outcome.registro_id.is_none()
 }
 
 pub(crate) fn affected_markets(markets: &[MarketStats; 3]) -> Vec<&'static str> {

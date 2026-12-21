@@ -1,13 +1,14 @@
-use std::{fs::File, io::ErrorKind, time::Duration};
+use std::{fs::File, hint::black_box, io::ErrorKind, iter, time::Duration};
 
 use rust_decimal::{Decimal, prelude::ToPrimitive};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Number;
 use ureq::{
     Agent, Body, Timeout,
-    config::AutoHeaderValue,
+    config::{AutoHeaderValue, ConfigBuilder},
     http::{Response, StatusCode},
     tls::{RootCerts, TlsConfig, TlsProvider},
+    typestate::AgentScope,
 };
 
 use crate::{
@@ -17,6 +18,7 @@ use crate::{
 
 pub(crate) const DEFAULT_BODY_LIMIT: u64 = 4 * 1024 * 1024;
 const AUTH_TIMEOUT: Duration = Duration::from_secs(15);
+const AUTH_PHASE_TIMEOUT: Duration = Duration::from_secs(5);
 const API_TIMEOUT: Duration = Duration::from_secs(30);
 const CONTENT_TYPE: &str = "application/json; charset=utf-8";
 const TOKEN_FILE: &str = "token.json";
@@ -169,8 +171,8 @@ fn exact_cents(total: Option<Number>) -> Result<Option<i64>, Error> {
         .transpose()
 }
 
-pub(crate) fn agent(timeout: Duration, steam: bool) -> Agent {
-    let config = Agent::config_builder()
+fn agent_config(timeout: Duration) -> ConfigBuilder<AgentScope> {
+    Agent::config_builder()
         .max_redirects(0)
         .max_redirects_will_error(false)
         .http_status_as_error(false)
@@ -181,7 +183,11 @@ pub(crate) fn agent(timeout: Duration, steam: bool) -> Agent {
                 .provider(TlsProvider::Rustls)
                 .root_certs(RootCerts::WebPki)
                 .build(),
-        );
+        )
+}
+
+pub(crate) fn agent(timeout: Duration, steam: bool) -> Agent {
+    let config = agent_config(timeout);
     let config = if steam {
         config
             .user_agent(AutoHeaderValue::None)
@@ -191,6 +197,22 @@ pub(crate) fn agent(timeout: Duration, steam: bool) -> Agent {
         config
     };
     config.build().into()
+}
+
+fn auth_agent() -> Agent {
+    agent_config(AUTH_TIMEOUT)
+        .timeout_resolve(Some(AUTH_PHASE_TIMEOUT))
+        .timeout_connect(Some(AUTH_PHASE_TIMEOUT))
+        .build()
+        .into()
+}
+
+pub(crate) fn clear_secret(secret: &mut String) {
+    secret.clear();
+    let capacity = secret.capacity();
+    secret.extend(iter::repeat_n('\0', capacity));
+    black_box(secret.as_str());
+    secret.clear();
 }
 
 pub(crate) fn check_stop(stop: &Stop) -> Result<(), Error> {
@@ -209,8 +231,8 @@ fn decode<T: DeserializeOwned>(response: Response<Body>) -> Result<T, Error> {
     serde_json::from_slice(&body).map_err(|_| Error::Api)
 }
 
-fn encode(value: &impl Serialize) -> Result<Vec<u8>, Error> {
-    serde_json::to_vec(value).map_err(|_| Error::Api)
+fn encode(value: &impl Serialize) -> Result<String, Error> {
+    serde_json::to_string(value).map_err(|_| Error::Api)
 }
 
 fn network_error(error: ureq::Error) -> Error {
@@ -263,17 +285,18 @@ pub fn login(paths: &Paths, api_url: &str, username: &str, password: &str) -> Re
         return Err(Error::Credentials);
     }
     let _run = config::try_run_lock(paths)?;
-    let body = encode(&Login {
+    let mut body = encode(&Login {
         username,
         password,
         client: "cli",
         device_name: host_name(),
     })?;
-    let response = agent(AUTH_TIMEOUT, false)
+    let response = auth_agent()
         .post(format!("{base}/auth/login"))
         .header("Content-Type", CONTENT_TYPE)
-        .send(body.as_slice())
-        .map_err(network_error)?;
+        .send(body.as_bytes());
+    clear_secret(&mut body);
+    let response = response.map_err(network_error)?;
     match response.status() {
         StatusCode::OK => (),
         StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED => return Err(Error::Credentials),
@@ -307,7 +330,7 @@ impl<'a> Api<'a> {
             paths,
             base,
             stop,
-            auth: agent(AUTH_TIMEOUT, false),
+            auth: auth_agent(),
             protected: agent(API_TIMEOUT, false),
             access: String::new(),
         };
@@ -345,7 +368,7 @@ impl<'a> Api<'a> {
             .auth
             .post(format!("{}/auth/refresh", self.base))
             .header("Content-Type", CONTENT_TYPE)
-            .send(body.as_slice());
+            .send(body.as_bytes());
         match response {
             Ok(response) => match response.status() {
                 StatusCode::OK => {
@@ -437,27 +460,94 @@ impl<'a> Api<'a> {
         decode(response)
     }
 
-    pub(crate) fn create(&mut self, prices: &[Price]) -> Result<(i64, [Option<i64>; 3]), Error> {
+    pub(crate) fn create(&mut self, prices: &[Price]) -> Result<Created, Error> {
         let body = encode(&Prices { precios: prices })?;
-        let response = self.request("/Registros", Some(&body))?;
+        let response = self.request("/Registros", Some(body.as_bytes()))?;
         if response.status() != StatusCode::CREATED {
             return Err(status_error(response.status()));
         }
-        let receipt: Receipt = decode(response)?;
-        Ok((
-            receipt.registro_id,
-            [
-                exact_cents(receipt.total_steam)?,
-                exact_cents(receipt.total_cs_float)?,
-                exact_cents(receipt.total_buff)?,
-            ],
-        ))
+        Ok(read_receipt(response).unwrap_or((None, [None; 3])))
     }
 }
 
+pub(crate) type Created = (Option<i64>, [Option<i64>; 3]);
+
+fn read_receipt(response: Response<Body>) -> Result<Created, Error> {
+    let receipt: Receipt = decode(response)?;
+    Ok((
+        Some(receipt.registro_id),
+        [
+            exact_cents(receipt.total_steam)?,
+            exact_cents(receipt.total_cs_float)?,
+            exact_cents(receipt.total_buff)?,
+        ],
+    ))
+}
+
 fn proven_undelivered(error: &ureq::Error) -> bool {
-    matches!(
-        error,
-        ureq::Error::HostNotFound | ureq::Error::Timeout(Timeout::Resolve | Timeout::Connect)
-    ) || matches!(error, ureq::Error::Io(error) if error.kind() == ErrorKind::ConnectionRefused)
+    match error {
+        ureq::Error::HostNotFound | ureq::Error::Timeout(Timeout::Resolve | Timeout::Connect) => {
+            true
+        }
+        ureq::Error::Io(error) => matches!(
+            error.kind(),
+            ErrorKind::ConnectionRefused
+                | ErrorKind::NetworkUnreachable
+                | ErrorKind::HostUnreachable
+                | ErrorKind::NetworkDown
+                | ErrorKind::AddrNotAvailable
+        ),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use ureq::Timeout;
+
+    use super::{clear_secret, proven_undelivered};
+
+    #[test]
+    fn only_failures_before_the_request_is_written_prove_non_delivery() {
+        let io = |kind| ureq::Error::Io(io::Error::from(kind));
+        for error in [
+            ureq::Error::HostNotFound,
+            ureq::Error::Timeout(Timeout::Resolve),
+            ureq::Error::Timeout(Timeout::Connect),
+            io(io::ErrorKind::ConnectionRefused),
+            io(io::ErrorKind::NetworkUnreachable),
+            io(io::ErrorKind::HostUnreachable),
+            io(io::ErrorKind::NetworkDown),
+            io(io::ErrorKind::AddrNotAvailable),
+        ] {
+            assert!(proven_undelivered(&error), "{error:?}");
+        }
+        for error in [
+            ureq::Error::Timeout(Timeout::Global),
+            ureq::Error::Timeout(Timeout::SendRequest),
+            ureq::Error::Timeout(Timeout::RecvResponse),
+            io(io::ErrorKind::ConnectionReset),
+            io(io::ErrorKind::BrokenPipe),
+            io(io::ErrorKind::TimedOut),
+            io(io::ErrorKind::UnexpectedEof),
+            ureq::Error::ConnectionFailed,
+        ] {
+            assert!(!proven_undelivered(&error), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn clearing_a_secret_keeps_its_buffer() {
+        let mut secret = String::with_capacity(64);
+        secret.push_str("contraseña");
+        let buffer = secret.as_ptr();
+
+        clear_secret(&mut secret);
+
+        assert!(secret.is_empty());
+        assert_eq!(secret.capacity(), 64);
+        assert_eq!(secret.as_ptr(), buffer);
+    }
 }

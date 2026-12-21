@@ -195,6 +195,26 @@ fn refresh_marks_pending_before_http_and_keeps_ambiguous_rotations() {
 }
 
 #[test]
+fn refresh_to_a_closed_port_clears_pending_and_keeps_the_token() {
+    let profile = Profile::new();
+    let server = Server::start(|request| {
+        assert_eq!(request.line, "POST /auth/login HTTP/1.1");
+        Some(reply(200, &token_response("initial", "refresh-0")))
+    });
+    login(&profile.paths, &server.base);
+    drop(server);
+
+    let report = registro::run_once(&profile.paths, &Stop::default(), &|_| {}).unwrap();
+
+    assert_eq!(report.outcome.result, ResultCode::Failed);
+    assert_eq!(report.outcome.error, Some(Error::Network));
+    assert_eq!(config::session(&profile.paths), Ok(Session::Stored));
+    let token = token_file(&profile.paths);
+    assert_eq!(token["pending"], false);
+    assert_eq!(token["refresh_token"], "refresh-0");
+}
+
+#[test]
 fn repeated_protected_401_expires_the_rotated_token_after_one_replay() {
     let profile = Profile::new();
     let paths = profile.paths.clone();

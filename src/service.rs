@@ -13,7 +13,7 @@ use crate::{
     registro::{self, MarketStats, Report, ResultCode, RunOutcome},
     schedule,
     stop::Stop,
-    ui::{self, MARKETS, UNKNOWN},
+    ui::{self, MARKETS, MISSING_RECEIPT, UNKNOWN},
 };
 
 const IDLE: Duration = Duration::from_secs(60);
@@ -376,6 +376,9 @@ fn report_text(report: &Report) -> Result<String, Error> {
     }
     if let Some(error) = outcome.error {
         text += &format!("Error: {}\n", error.message());
+    }
+    if ui::missing_receipt(outcome) {
+        text += &format!("{MISSING_RECEIPT}\n");
     }
     if !report.state_saved {
         text += "Aviso: no se pudo guardar el estado\n";
