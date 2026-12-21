@@ -62,6 +62,7 @@ jobs:
       - name: Install as a systemd service
         run: |
           set -euo pipefail
+          stat -c '%U %a %n' / /usr /usr/local /usr/local/bin
           sudo install -o root -g root -m 0755 "$BINARY" /usr/local/bin/skinholder-cli
           if skinholder-cli install; then exit 1; fi
           sudo /usr/local/bin/skinholder-cli install
