@@ -319,7 +319,7 @@ fn draw_registro_panel(frame: &mut Frame<'_>, area: Rect, snapshot: &Snapshot, p
                 width,
                 palette,
             ));
-            if inner.height >= 5 {
+            if inner.height >= 5 && snapshot.running.is_none() {
                 lines.push(Line::default());
                 let hint = if snapshot.session == Session::Stored {
                     "Pulsa r para crear un registro ahora"

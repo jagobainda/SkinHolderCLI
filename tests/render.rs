@@ -818,6 +818,34 @@ fn foreign_recording_names_every_owner() {
 }
 
 #[test]
+fn foreign_recording_hides_the_record_hint() {
+    let mut snapshot = running_snapshot(Owner::RunOnce, false);
+    snapshot.last = None;
+    let view = View {
+        snapshot: &snapshot,
+        screen: Screen::Status,
+        error: None,
+        colors: ColorMode::TrueColor,
+    };
+
+    let rendered = text(&render(&view, (100, 50)));
+    assert_contains(&rendered, &["Registro en curso (run-once)"], "running");
+    assert!(!rendered.contains("Pulsa r"), "{rendered}");
+
+    let idle = Snapshot {
+        running: None,
+        ..snapshot.clone()
+    };
+    let view = View {
+        snapshot: &idle,
+        screen: Screen::Status,
+        error: None,
+        colors: ColorMode::TrueColor,
+    };
+    assert_contains(&text(&render(&view, (100, 50))), &["Pulsa r"], "idle");
+}
+
+#[test]
 fn busy_record_key_explains_who_is_recording() {
     let service_message = "El servicio ya está registrando; espera a que termine";
     let other_message = "Ya hay un registro en curso; espera a que termine";
