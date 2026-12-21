@@ -1,5 +1,5 @@
 use std::{
-    fs,
+    fs::{self, Metadata},
     io::{self, Write},
     path::Path,
     time::{Duration, Instant, SystemTime},
@@ -250,7 +250,11 @@ impl Clock {
     }
 }
 
-type Stamp = Option<(SystemTime, u64)>;
+#[cfg(unix)]
+type Identity = (u64, u64);
+#[cfg(not(unix))]
+type Identity = ();
+type Stamp = Option<(SystemTime, u64, Identity)>;
 
 struct Files {
     stamps: Option<[Stamp; 2]>,
@@ -295,8 +299,22 @@ fn stamps(paths: &Paths) -> [Stamp; 2] {
 
 fn stamp(path: &Path) -> Stamp {
     let metadata = fs::metadata(path).ok()?;
-    Some((metadata.modified().ok()?, metadata.len()))
+    Some((
+        metadata.modified().ok()?,
+        metadata.len(),
+        identity(&metadata),
+    ))
 }
+
+#[cfg(unix)]
+fn identity(metadata: &Metadata) -> Identity {
+    use std::os::unix::fs::MetadataExt;
+
+    (metadata.dev(), metadata.ino())
+}
+
+#[cfg(not(unix))]
+fn identity(_metadata: &Metadata) -> Identity {}
 
 #[derive(Default)]
 struct Failures {
@@ -419,7 +437,8 @@ mod tests {
     use jiff::{SignedDuration, Timestamp};
 
     use super::{
-        Clock, IDLE, Scheduler, ServiceState, Snapshot, Step, report_result, stamp, status_text,
+        Clock, IDLE, Scheduler, ServiceState, Snapshot, Step, report_result, report_text, stamp,
+        status_text,
     };
     use crate::{
         config::{Error, Session, Settings},
@@ -803,6 +822,33 @@ mod tests {
         assert_ne!(first, second);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn stamp_changes_when_a_same_size_file_replaces_it_within_one_tick() {
+        let dir = std::env::temp_dir().join(format!("skinholder-cli-inode-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let replacement = dir.join("settings.json.tmp");
+        std::fs::write(&path, "{\"hours\":[1]}").unwrap();
+        let first = stamp(&path);
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&replacement, "{\"hours\":[4]}").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        std::fs::rename(&replacement, &path).unwrap();
+        let second = stamp(&path);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let (first_modified, first_len, _) = first.unwrap();
+        let (second_modified, second_len, _) = second.unwrap();
+        assert_eq!((first_modified, first_len), (second_modified, second_len));
+        assert_ne!(first, second);
+    }
+
     fn outcome(result: ResultCode, error: Option<Error>) -> RunOutcome {
         RunOutcome {
             finished_at: at("2026-12-21T09:02:00Z"),
@@ -871,6 +917,48 @@ mod tests {
              Próxima franja: Sin franjas · 0/8 franjas\n\
              Servicio: No instalado\n"
         );
+    }
+
+    #[test]
+    fn report_text_lists_result_markets_error_and_warnings() {
+        let saved = Report {
+            outcome: outcome(ResultCode::Partial, None),
+            state_saved: true,
+            logged: true,
+        };
+        assert_eq!(
+            report_text(&saved).unwrap(),
+            "Resultado: Guardado parcial · 21/12/2026 10:02\n\
+             Registro: 42\n\
+             Steam: 2 con precio, 0 sin precio, 0 avisos, total 13,50 €\n\
+             CSFloat: 1 con precio, 1 sin precio, 0 avisos, total 5,10 €\n\
+             Buff: 0 con precio, 2 sin precio, 1 avisos, total –\n"
+        );
+
+        let mut unconfirmed = outcome(ResultCode::Saved, None);
+        unconfirmed.registro_id = None;
+        let text = report_text(&Report {
+            outcome: unconfirmed,
+            state_saved: false,
+            logged: false,
+        })
+        .unwrap();
+        assert!(text.starts_with("Resultado: Guardado · 21/12/2026 10:02\nRegistro: –\n"));
+        assert!(text.ends_with(
+            "Aviso: registro creado sin recibo de la API\n\
+             Aviso: no se pudo guardar el estado\n\
+             Aviso: no se pudo escribir el log\n"
+        ));
+
+        let mut failed = outcome(ResultCode::Failed, Some(Error::Network));
+        failed.registro_id = None;
+        let text = report_text(&Report {
+            outcome: failed,
+            state_saved: true,
+            logged: true,
+        })
+        .unwrap();
+        assert!(text.ends_with("total –\nError: Error de red\n"), "{text}");
     }
 
     #[test]
