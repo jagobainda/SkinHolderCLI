@@ -294,7 +294,10 @@ fn write_unit(text: &str) -> Result<(), Error> {
     file.write_all(text.as_bytes())
         .and_then(|()| file.set_permissions(fs::Permissions::from_mode(0o644)))
         .and_then(|()| file.sync_all())
-        .map_err(|_| Error::Service)
+        .map_err(|_| {
+            let _ = fs::remove_file(UNIT_PATH);
+            Error::Service
+        })
 }
 
 fn create_dirs(account: &Account, dirs: &[PathBuf; 2]) -> Result<(), Error> {
