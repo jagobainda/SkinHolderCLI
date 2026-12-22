@@ -460,10 +460,6 @@ fn time_label(at: Option<Timestamp>) -> Result<String, Error> {
 
 #[cfg(test)]
 mod tests {
-    mod profile {
-        include!("../tests/fixtures/profile.rs");
-    }
-
     use std::time::{Duration, Instant};
 
     use jiff::{SignedDuration, Timestamp};
@@ -476,6 +472,7 @@ mod tests {
         config::{Error, Session, Settings},
         registro::{MarketStats, Owner, Report, ResultCode, RunOutcome, Running, Stage},
         schedule,
+        test_profile::Profile,
     };
 
     const API: &str = "https://example.invalid";
@@ -837,7 +834,7 @@ mod tests {
 
     #[test]
     fn stamp_changes_when_a_file_is_replaced() {
-        let profile = profile::Profile::new();
+        let profile = Profile::new();
         let path = profile.paths.config.join("settings.json");
 
         let missing = stamp(&path);
@@ -854,7 +851,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stamp_changes_when_a_same_size_file_replaces_it_within_one_tick() {
-        let profile = profile::Profile::new();
+        let profile = Profile::new();
         let path = profile.paths.config.join("settings.json");
         let replacement = profile.paths.config.join("settings.json.tmp");
 

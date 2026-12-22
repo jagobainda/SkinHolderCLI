@@ -127,6 +127,23 @@ fn binary_rejects_bogus_argument_with_exit_code_2_and_no_echo() {
     assert!(!stderr.contains("bogus"), "{stderr}");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn binary_keeps_exit_code_2_when_stderr_write_fails() {
+    let full = std::fs::File::options()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+
+    let status = ProcessCommand::new(env!("CARGO_BIN_EXE_skinholder-cli"))
+        .arg("--bogus")
+        .stderr(full)
+        .status()
+        .unwrap();
+
+    assert_eq!(status.code(), Some(2));
+}
+
 #[cfg(unix)]
 #[test]
 fn binary_status_prints_local_state_or_a_fixed_error() {

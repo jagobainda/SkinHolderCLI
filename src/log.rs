@@ -182,11 +182,6 @@ fn append(paths: &Paths, line: &str, limit: u64) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    #[cfg(windows)]
-    mod profile {
-        include!("../tests/fixtures/profile.rs");
-    }
-
     use jiff::Timestamp;
 
     use super::{Event, attempt_line, event_line, failure_line};
@@ -282,8 +277,9 @@ mod tests {
     #[test]
     fn service_log_rotates_to_a_single_previous_file() {
         use super::append;
+        use crate::test_profile::Profile;
 
-        let profile = profile::Profile::new();
+        let profile = Profile::new();
         let paths = &profile.paths;
         let read = |name: &str| std::fs::read_to_string(paths.state.join(name)).unwrap();
 

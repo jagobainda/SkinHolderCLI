@@ -370,10 +370,6 @@ fn systemctl(args: &[&str]) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    mod profile {
-        include!("../tests/fixtures/profile.rs");
-    }
-
     use std::{
         fs,
         os::unix::fs::{MetadataExt, PermissionsExt, symlink},
@@ -384,6 +380,7 @@ mod tests {
         Account, ServiceState, check_dirs, exec_start, ours, parse_account, quote, state,
         unit_text, valid_name,
     };
+    use crate::test_profile::Profile;
 
     fn account() -> Account {
         Account {
@@ -444,7 +441,7 @@ mod tests {
 
     #[test]
     fn created_directories_must_be_private_real_directories_of_the_account() {
-        let profile = profile::Profile::new();
+        let profile = Profile::new();
         let private = profile.paths.config.canonicalize().unwrap();
         let open = profile.paths.state.clone();
         let link = private.with_file_name("link");

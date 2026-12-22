@@ -10,6 +10,9 @@ pub mod service;
 pub mod stop;
 #[cfg(target_os = "linux")]
 mod systemd;
+#[cfg(test)]
+#[path = "../tests/fixtures/profile.rs"]
+mod test_profile;
 pub mod tui;
 pub mod ui;
 #[cfg(target_os = "windows")]

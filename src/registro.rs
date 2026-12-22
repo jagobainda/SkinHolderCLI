@@ -339,9 +339,6 @@ mod test_http {
         }
     }
 }
-#[cfg(test)]
-#[path = "../tests/fixtures/profile.rs"]
-mod test_profile;
 
 #[cfg(test)]
 mod tests {
@@ -356,9 +353,9 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::test_http::{Server, reply};
-    use super::test_profile::Profile;
     use super::*;
     use crate::prices::Pacing;
+    use crate::test_profile::Profile;
 
     const ITEM: &str = r#"[{"userItemId":18,"itemId":42,"marketHashName":"AK + á","cantidad":2,"precioMedioCompra":null}]"#;
 
