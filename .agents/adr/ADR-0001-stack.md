@@ -11,7 +11,7 @@ The only concurrent work is input, bounded network operations and stop handling.
 
 ## Decision
 
-Use Rust 1.95, edition 2024, package `skinholder-cli` 1.0.1, publish false.
+Use Rust 1.95, edition 2024, package `skinholder-cli` 1.0.2, publish false.
 In Cargo.toml set `unsafe_code = "forbid"` and `warnings = "deny"` under
 `[lints.rust]`. Use std for arguments, threads, channels, cancellation and
 file locks. Keep the dependency list below. Disable default features for

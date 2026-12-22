@@ -1,7 +1,7 @@
 # Install skinholder-cli as a service
 
 Paste this whole document into an agent running on the target server. The agent
-installs `skinholder-cli` v1.0.1 as a system service on Linux (systemd) or
+installs `skinholder-cli` v1.0.2 as a system service on Linux (systemd) or
 Windows (Windows Service). The service records SkinHolder prices at the Madrid
 hours the user enables: 01:00, 04:00, 07:00, 10:00, 13:00, 16:00, 19:00, 22:00.
 
@@ -33,7 +33,7 @@ supported. On Linux check `systemctl --version`.
 
 ## 2. Download and verify
 
-Release page: https://github.com/jagobainda/SkinHolderCLI/releases/tag/v1.0.1
+Release page: https://github.com/jagobainda/SkinHolderCLI/releases/tag/v1.0.2
 
 ### Linux
 
@@ -41,8 +41,8 @@ Run as the service account in a new temporary directory:
 
 ```sh
 cd "$(mktemp -d)"
-curl -fLO https://github.com/jagobainda/SkinHolderCLI/releases/download/v1.0.1/skinholder-cli-linux-x86_64
-curl -fLO https://github.com/jagobainda/SkinHolderCLI/releases/download/v1.0.1/SHA256SUMS
+curl -fLO https://github.com/jagobainda/SkinHolderCLI/releases/download/v1.0.2/skinholder-cli-linux-x86_64
+curl -fLO https://github.com/jagobainda/SkinHolderCLI/releases/download/v1.0.2/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 ```
 
@@ -54,7 +54,7 @@ Run in an elevated PowerShell (Run as administrator):
 
 ```powershell
 Set-Location (New-Item -ItemType Directory (Join-Path $env:TEMP ([guid]::NewGuid())))
-$base = 'https://github.com/jagobainda/SkinHolderCLI/releases/download/v1.0.1'
+$base = 'https://github.com/jagobainda/SkinHolderCLI/releases/download/v1.0.2'
 Invoke-WebRequest "$base/skinholder-cli-windows-x86_64.exe" -OutFile skinholder-cli-windows-x86_64.exe
 Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
 $expected = (Select-String -Path SHA256SUMS -Pattern 'skinholder-cli-windows-x86_64.exe$').Line.Split(' ')[0]
