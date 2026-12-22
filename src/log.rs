@@ -182,6 +182,11 @@ fn append(paths: &Paths, line: &str, limit: u64) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    mod profile {
+        include!("../tests/fixtures/profile.rs");
+    }
+
     use jiff::Timestamp;
 
     use super::{Event, attempt_line, event_line, failure_line};
@@ -276,26 +281,18 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn service_log_rotates_to_a_single_previous_file() {
-        use std::{env, fs, process};
-
         use super::append;
-        use crate::config::Paths;
 
-        let root = env::temp_dir().join(format!("skinholder-cli-log-{}", process::id()));
-        fs::create_dir_all(&root).unwrap();
-        let paths = Paths {
-            config: root.clone(),
-            state: root.clone(),
-        };
-        let read = |name: &str| fs::read_to_string(root.join(name)).unwrap();
+        let profile = profile::Profile::new();
+        let paths = &profile.paths;
+        let read = |name: &str| std::fs::read_to_string(paths.state.join(name)).unwrap();
 
-        append(&paths, "first", 12).unwrap();
-        append(&paths, "second", 12).unwrap();
+        append(paths, "first", 12).unwrap();
+        append(paths, "second", 12).unwrap();
         let after_first_rotation = (read("service.log"), read("service.log.1"));
-        append(&paths, "third", 12).unwrap();
-        append(&paths, "4", 12).unwrap();
+        append(paths, "third", 12).unwrap();
+        append(paths, "4", 12).unwrap();
         let after_second_rotation = (read("service.log"), read("service.log.1"));
-        fs::remove_dir_all(&root).unwrap();
 
         assert_eq!(
             after_first_rotation,

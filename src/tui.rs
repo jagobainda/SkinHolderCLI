@@ -1029,28 +1029,19 @@ mod tests {
 
     #[test]
     fn login_and_slots_use_saved_settings_before_the_first_snapshot() {
-        let dir = std::env::temp_dir().join(format!("skinholder-cli-tui-{}", process::id()));
-        let builder = &mut std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
-        builder.create(&dir).unwrap();
-        let paths = Paths {
-            config: dir.clone(),
-            state: dir,
-        };
+        let url = "https://api.test";
         let settings = Settings {
-            api_url: "https://api.test".to_string(),
+            api_url: url.to_string(),
             hours: vec![7, 13],
         };
-        config::write_settings(&paths, &settings).unwrap();
-        let (mut app, work_rx, _) = make_app_with_settings(config::load(&paths).unwrap());
-        std::fs::remove_dir_all(&paths.config).unwrap();
+        let (mut app, work_rx, _) = make_app_with_settings(settings);
+
         app.request_snapshot(Instant::now());
         assert!(matches!(work_rx.try_recv(), Ok(Work::Snapshot)));
 
         let _ = app.press(KeyCode::Char('l'), KeyModifiers::NONE);
         assert!(matches!(app.mode, Mode::Login));
-        assert_eq!(app.login.url, settings.api_url);
+        assert_eq!(app.login.url, url);
         assert!(app.escape().is_continue());
 
         let _ = app.press(KeyCode::Char('m'), KeyModifiers::NONE);

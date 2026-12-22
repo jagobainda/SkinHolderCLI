@@ -10,7 +10,6 @@ use skinholder_cli::{
     config::{Error, HOURS, Session, Settings},
     palette::{ColorMode, Palette},
     registro::{MarketStats, Owner, Progress, Report, ResultCode, RunOutcome, Running, Stage},
-    schedule,
     service::{ServiceState, Snapshot},
     ui::{self, Field, Screen, View},
 };
@@ -31,7 +30,7 @@ fn base_snapshot() -> Snapshot {
         },
         session: Session::Stored,
         last: Some(sample_outcome(ResultCode::Saved)),
-        next: Some(sample_timestamp()),
+        next: Some("2026-12-21T21:00:00Z".parse().unwrap()),
         service: ServiceState::Running,
         running: None,
     }
@@ -246,7 +245,8 @@ fn too_small_terminal_shows_notice_for_every_screen() {
         state_saved: true,
         logged: true,
     };
-    let screens = [
+
+    for screen in [
         Screen::Status,
         Screen::Login {
             url: "https://shapi.jagoba.dev",
@@ -263,36 +263,14 @@ fn too_small_terminal_shows_notice_for_every_screen() {
             total: 5,
         }),
         Screen::Result(&report),
-    ];
-
-    for size in TOO_SMALL_SIZES {
-        for screen in &screens {
-            let view = View {
-                snapshot: &snapshot,
-                screen: match screen {
-                    Screen::Status => Screen::Status,
-                    Screen::Login {
-                        url,
-                        username,
-                        masked_len,
-                        field,
-                    } => Screen::Login {
-                        url,
-                        username,
-                        masked_len: *masked_len,
-                        field: *field,
-                    },
-                    Screen::Slots { selected } => Screen::Slots {
-                        selected: *selected,
-                    },
-                    Screen::LoggingIn => Screen::LoggingIn,
-                    Screen::Stopping => Screen::Stopping,
-                    Screen::Recording(p) => Screen::Recording(*p),
-                    Screen::Result(r) => Screen::Result(r),
-                },
-                error: None,
-                colors: ColorMode::TrueColor,
-            };
+    ] {
+        let view = View {
+            snapshot: &snapshot,
+            screen,
+            error: None,
+            colors: ColorMode::TrueColor,
+        };
+        for size in TOO_SMALL_SIZES {
             let words = text(&render(&view, size))
                 .split_whitespace()
                 .collect::<Vec<_>>()
@@ -360,8 +338,6 @@ fn status_renders_every_session_and_service_state_and_shortcut_gating() {
 
 #[test]
 fn status_renders_zero_and_eight_slots_and_next_time_even_when_stopped() {
-    let expected_next = schedule::madrid(sample_timestamp()).unwrap_or_else(|_| "–".to_string());
-
     let mut zero = base_snapshot();
     zero.settings.hours = Vec::new();
     zero.next = None;
@@ -393,7 +369,7 @@ fn status_renders_zero_and_eight_slots_and_next_time_even_when_stopped() {
         let rendered = text(&render(&all_view, size));
         assert_contains(
             &rendered,
-            &["8/8", &expected_next, "Detenido", "● 01:00", "● 22:00"],
+            &["8/8", "21/12/2026 22:00", "Detenido", "● 01:00", "● 22:00"],
             &format!("all {size:?}"),
         );
     }

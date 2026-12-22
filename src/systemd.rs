@@ -370,12 +370,14 @@ fn systemctl(args: &[&str]) -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
+    mod profile {
+        include!("../tests/fixtures/profile.rs");
+    }
+
     use std::{
-        env,
-        fs::{self, DirBuilder},
-        os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink},
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt, symlink},
         path::{Path, PathBuf},
-        process,
     };
 
     use super::{
@@ -442,16 +444,10 @@ mod tests {
 
     #[test]
     fn created_directories_must_be_private_real_directories_of_the_account() {
-        let root = env::temp_dir().join(format!("skinholder-systemd-{}", process::id()));
-        let private = root.join("private");
-        let open = root.join("open");
-        let link = root.join("link");
-        DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&private)
-            .unwrap();
-        DirBuilder::new().mode(0o700).create(&open).unwrap();
+        let profile = profile::Profile::new();
+        let private = profile.paths.config.canonicalize().unwrap();
+        let open = profile.paths.state.clone();
+        let link = private.with_file_name("link");
         fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
         symlink(&private, &link).unwrap();
         let uid = fs::metadata(&private).unwrap().uid();
@@ -460,7 +456,6 @@ mod tests {
         let foreign = check_dirs(uid + 1, &[private.clone(), private.clone()]);
         let readable = check_dirs(uid, &[private.clone(), open]);
         let symlinked = check_dirs(uid, &[link, private]);
-        fs::remove_dir_all(&root).unwrap();
 
         assert!(accepted.is_ok());
         assert!(foreign.is_err());

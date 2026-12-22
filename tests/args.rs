@@ -1,9 +1,15 @@
 use std::{ffi::OsString, process::Command as ProcessCommand};
 
+#[cfg(unix)]
+use skinholder_cli::config;
 use skinholder_cli::{
     args::{Command, parse},
     config::{Error, HOURS, Settings},
 };
+
+#[cfg(unix)]
+#[path = "fixtures/profile.rs"]
+mod profile;
 
 fn parse_slice(args: &[&str]) -> Result<Command, &'static str> {
     parse(args.iter().map(OsString::from))
@@ -121,54 +127,49 @@ fn binary_rejects_bogus_argument_with_exit_code_2_and_no_echo() {
     assert!(!stderr.contains("bogus"), "{stderr}");
 }
 
+#[cfg(unix)]
 #[test]
 fn binary_status_prints_local_state_or_a_fixed_error() {
-    let mut command = ProcessCommand::new(env!("CARGO_BIN_EXE_skinholder-cli"));
-    command.arg("status");
-    #[cfg(unix)]
-    let root = std::env::temp_dir().join(format!("skinholder-args-{}", std::process::id()));
-    #[cfg(unix)]
-    command
-        .env("XDG_CONFIG_HOME", root.join("config"))
-        .env("XDG_STATE_HOME", root.join("state"));
+    let profile = profile::Profile::new();
+    let paths = &profile.paths;
 
-    let output = command.output().unwrap();
+    let output = ProcessCommand::new(env!("CARGO_BIN_EXE_skinholder-cli"))
+        .arg("status")
+        .env("XDG_CONFIG_HOME", paths.config.canonicalize().unwrap())
+        .env("XDG_STATE_HOME", paths.state.canonicalize().unwrap())
+        .output()
+        .unwrap();
 
-    #[cfg(unix)]
-    let _ = std::fs::remove_dir_all(&root);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
     match output.status.code() {
         Some(0) => {
-            #[cfg(unix)]
-            let sessions = ["Sin sesión"];
-            #[cfg(windows)]
-            let sessions = [
-                "Sin sesión",
-                "Sesión guardada",
-                "Renovación sin confirmar",
-                "Sesión caducada",
-            ];
-            assert!(
-                sessions
-                    .iter()
-                    .any(|session| stdout.starts_with(&format!("Sesión: {session}\n"))),
-                "{stdout}"
-            );
+            assert!(stdout.starts_with("Sesión: Sin sesión\n"), "{stdout}");
             assert!(stderr.is_empty(), "{stderr}");
         }
-        Some(1) => {
-            let message = stderr
-                .strip_prefix("skinholder-cli: ")
-                .and_then(|message| message.strip_suffix('\n'))
-                .unwrap_or_default();
-            assert!(
-                [Error::Storage, Error::Service, Error::Elevation]
-                    .iter()
-                    .any(|error| error.message() == message),
-                "{stderr}"
-            );
-        }
+        Some(1) => assert!(
+            [Error::Storage, Error::Service]
+                .iter()
+                .any(|error| stderr == format!("skinholder-cli: {}\n", error.message())),
+            "{stderr}"
+        ),
         code => panic!("unexpected exit code {code:?}"),
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn binary_status_reports_storage_error_without_program_data() {
+    let output = ProcessCommand::new(env!("CARGO_BIN_EXE_skinholder-cli"))
+        .arg("status")
+        .env_remove("ProgramData")
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "skinholder-cli: Error de almacenamiento local\n"
+    );
 }

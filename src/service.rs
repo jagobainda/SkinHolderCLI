@@ -460,6 +460,10 @@ fn time_label(at: Option<Timestamp>) -> Result<String, Error> {
 
 #[cfg(test)]
 mod tests {
+    mod profile {
+        include!("../tests/fixtures/profile.rs");
+    }
+
     use std::time::{Duration, Instant};
 
     use jiff::{SignedDuration, Timestamp};
@@ -833,17 +837,14 @@ mod tests {
 
     #[test]
     fn stamp_changes_when_a_file_is_replaced() {
-        let dir = std::env::temp_dir().join(format!("skinholder-cli-stamp-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
-        let _ = std::fs::remove_file(&path);
+        let profile = profile::Profile::new();
+        let path = profile.paths.config.join("settings.json");
 
         let missing = stamp(&path);
         std::fs::write(&path, "{}").unwrap();
         let first = stamp(&path);
         std::fs::write(&path, "{\"hours\":[]}").unwrap();
         let second = stamp(&path);
-        std::fs::remove_dir_all(&dir).unwrap();
 
         assert_eq!(missing, None);
         assert!(first.is_some());
@@ -853,10 +854,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn stamp_changes_when_a_same_size_file_replaces_it_within_one_tick() {
-        let dir = std::env::temp_dir().join(format!("skinholder-cli-inode-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
-        let replacement = dir.join("settings.json.tmp");
+        let profile = profile::Profile::new();
+        let path = profile.paths.config.join("settings.json");
+        let replacement = profile.paths.config.join("settings.json.tmp");
+
         std::fs::write(&path, "{\"hours\":[1]}").unwrap();
         let first = stamp(&path);
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
@@ -869,7 +870,6 @@ mod tests {
             .unwrap();
         std::fs::rename(&replacement, &path).unwrap();
         let second = stamp(&path);
-        std::fs::remove_dir_all(&dir).unwrap();
 
         let (first_modified, first_len, _) = first.unwrap();
         let (second_modified, second_len, _) = second.unwrap();
