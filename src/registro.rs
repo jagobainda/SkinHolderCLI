@@ -313,8 +313,31 @@ fn record_prices(
 }
 
 #[cfg(test)]
-#[path = "../tests/fixtures/http.rs"]
-mod test_http;
+mod test_http {
+    include!("../tests/fixtures/http.rs");
+
+    impl Server {
+        pub(super) fn assert_steam_headers(&self) {
+            for request in self.requests.lock().unwrap().iter() {
+                if !request.line.starts_with("GET /steam?") {
+                    assert_eq!(request.header("accept-language"), None, "{}", request.line);
+                    continue;
+                }
+                let languages: Vec<_> = request
+                    .headers
+                    .iter()
+                    .filter(|(name, _)| name == "accept-language")
+                    .map(|(_, value)| value.as_str())
+                    .collect();
+                assert_eq!(languages, ["es-ES,es;q=0.9"], "{}", request.line);
+                for header in ["user-agent", "accept", "accept-encoding", "authorization"] {
+                    assert_eq!(request.header(header), None, "{header}");
+                }
+                assert!(request.header("host").is_some());
+            }
+        }
+    }
+}
 #[cfg(test)]
 #[path = "../tests/fixtures/profile.rs"]
 mod test_profile;
@@ -370,12 +393,7 @@ mod tests {
                 "GET /rate HTTP/1.1" => reply(200, r#"{"data":{"eur":"invalid"}}"#),
                 "GET /csfloat HTTP/1.1" => reply(400, "{}"),
                 "GET /buff HTTP/1.1" => reply(404, "{}"),
-                "GET /steam?country=ES&currency=3&appid=730&market_hash_name=AK%20%2B%20%C3%A1 HTTP/1.1" =>
-                {
-                    for header in ["user-agent", "accept", "accept-encoding", "authorization"] {
-                        assert_eq!(request.header(header), None);
-                    }
-                    assert!(request.header("host").is_some());
+                "GET /steam?country=ES&currency=3&appid=730&market_hash_name=AK%20%2B%20%C3%A1 HTTP/1.1" => {
                     reply(200, "null")
                 }
                 "POST /Registros HTTP/1.1" => {
@@ -431,6 +449,7 @@ mod tests {
         assert_eq!(state["result"], "partial");
         assert_eq!(state["error"], Value::Null);
         assert_eq!(server.request_count(), 8);
+        server.assert_steam_headers();
     }
 
     #[test]
@@ -777,6 +796,7 @@ mod tests {
 
         let report = run(&profile.paths, stop, Owner::Service, progress, &urls).unwrap();
 
+        server.assert_steam_headers();
         let queried = queried.lock().unwrap().clone();
         let submitted = submitted.lock().unwrap().clone();
         SteamRun {

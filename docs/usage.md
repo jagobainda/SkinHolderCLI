@@ -105,8 +105,8 @@ Steam requests keep their 3.4 second interval and 65 second waits after a
 recording stops querying Steam: every remaining holding is saved with
 `precioSteam: null` and the record ends as `Guardado parcial` with a Steam
 warning. A holding that gets any other HTTP response resets the count, while
-network errors and timeouts leave it unchanged. From an IP that Steam blocks a
-recording therefore takes about 7 minutes instead of hours.
+network errors and timeouts leave it unchanged. If Steam returns only `429`,
+the Steam stage takes about 7 minutes.
 
 ## Logs
 

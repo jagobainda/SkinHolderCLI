@@ -23,7 +23,9 @@ calls on the configured base. Disable redirects and environment proxies.
 Enforce global deadlines through body reading, cap decompressed bytes and
 retained entries per wire contract. Where unspecified use 30 s and 4 MiB.
 Use ureq query encoding. Disable auto User-Agent, Accept and Accept-Encoding
-on Steam with AutoHeaderValue::None. Never imitate a browser.
+on Steam with AutoHeaderValue::None. The only application header on Steam
+requests is `Accept-Language: es-ES,es;q=0.9`. Omit it on all other requests.
+Never imitate a browser.
 
 Map remote failures to closed local enums. Never render, log or echo headers,
 bodies, remote names, server messages, raw library errors, command output or

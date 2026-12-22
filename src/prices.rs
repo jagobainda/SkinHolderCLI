@@ -146,6 +146,7 @@ impl<'a> Steam<'a> {
         let request = self
             .agent
             .get(self.url)
+            .header("Accept-Language", "es-ES,es;q=0.9")
             .query("country", "ES")
             .query("currency", "3")
             .query("appid", "730")

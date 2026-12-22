@@ -58,7 +58,7 @@ TokenResponse:
 ## Steam priceoverview
 
 - `GET https://steamcommunity.com/market/priceoverview/?country=ES&currency=3&appid=730&market_hash_name=<percent-encoded UTF-8 name>` (space as `%20`, `+` as `%2B`).
-- Minimal headers: no application headers, no browser User-Agent. Steam's WAF answers `429` with body `null` depending on the client fingerprint (header set plus TLS/HTTP stack); adding a browser User-Agent makes it worse. The limit is 20 requests per 60 s per IP and `429` answers do not count against it.
+- Send `Accept-Language: es-ES,es;q=0.9` exactly once on every Steam request, including retries. It is the only application header. Omit `User-Agent`, `Accept`, `Accept-Encoding` and `Authorization`. Never send `Accept-Language` to the API, CSFloat or Buff. See [ADR-0013](adr/ADR-0013-steam-fingerprint.md) for measurements.
 - Timeout 15 s. At least 3400 ms between request starts, retries included, measured with a monotonic clock.
 - `429`: wait 65 s and retry the same item, up to three waits; the fourth `429` ends the item.
 - Other non-2xx statuses, network errors and timeouts are transient: wait 5 s and retry; the third transient failure ends the item. The `429` and transient counters are independent and per item.
