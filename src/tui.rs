@@ -270,6 +270,7 @@ struct App {
 
 impl App {
     fn new(
+        settings: Settings,
         colors: ColorMode,
         work: Sender<Work>,
         stop: Stop,
@@ -278,7 +279,7 @@ impl App {
     ) -> Self {
         Self {
             snapshot: Snapshot {
-                settings: Settings::default(),
+                settings,
                 session: Session::Missing,
                 last: None,
                 next: None,
@@ -704,6 +705,7 @@ pub fn run() -> Result<(), Error> {
         return Err(Error::Terminal);
     }
     let paths = config::open()?;
+    let settings = config::load(&paths).unwrap_or_default();
     let colors = palette::detect();
     force_color_output(true);
 
@@ -727,15 +729,9 @@ pub fn run() -> Result<(), Error> {
     let (work_tx, worker_handle) = spawn_worker(paths, stop.clone(), event_tx.clone());
     spawn_input_reader(event_tx);
 
-    let result = event_loop(
-        &mut terminal,
-        &gate,
-        colors,
-        work_tx,
-        event_rx,
-        stop.clone(),
-        size,
-    );
+    let now = Instant::now();
+    let app = App::new(settings, colors, work_tx, stop.clone(), size, now);
+    let result = event_loop(&mut terminal, &gate, app, event_rx);
     stop.request();
     gate.restore();
     let _ = worker_handle.join();
@@ -826,15 +822,10 @@ fn worker_loop(paths: Paths, stop: Stop, work_rx: Receiver<Work>, events: Sender
 fn event_loop(
     terminal: &mut DefaultTerminal,
     gate: &TerminalGate,
-    colors: ColorMode,
-    work_tx: Sender<Work>,
+    mut app: App,
     events: Receiver<Event>,
-    stop: Stop,
-    size: (u16, u16),
 ) -> Result<(), Error> {
-    let now = Instant::now();
-    let mut app = App::new(colors, work_tx, stop, size, now);
-    app.request_snapshot(now);
+    app.request_snapshot(Instant::now());
     let mut escape = Escape::default();
     let mut dirty = true;
 
@@ -953,9 +944,14 @@ mod tests {
     const MOMENT: Duration = Duration::from_millis(99);
 
     fn make_app() -> (App, Receiver<Work>, Stop) {
+        make_app_with_settings(Settings::default())
+    }
+
+    fn make_app_with_settings(settings: Settings) -> (App, Receiver<Work>, Stop) {
         let (work_tx, work_rx) = mpsc::channel();
         let stop = Stop::default();
         let app = App::new(
+            settings,
             ColorMode::TrueColor,
             work_tx,
             stop.clone(),
@@ -1029,6 +1025,37 @@ mod tests {
             ]);
             assert_eq!(escape.left(now), None);
         }
+    }
+
+    #[test]
+    fn login_and_slots_use_saved_settings_before_the_first_snapshot() {
+        let dir = std::env::temp_dir().join(format!("skinholder-cli-tui-{}", process::id()));
+        let builder = &mut std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
+        builder.create(&dir).unwrap();
+        let paths = Paths {
+            config: dir.clone(),
+            state: dir,
+        };
+        let settings = Settings {
+            api_url: "https://api.test".to_string(),
+            hours: vec![7, 13],
+        };
+        config::write_settings(&paths, &settings).unwrap();
+        let (mut app, work_rx, _) = make_app_with_settings(config::load(&paths).unwrap());
+        std::fs::remove_dir_all(&paths.config).unwrap();
+        app.request_snapshot(Instant::now());
+        assert!(matches!(work_rx.try_recv(), Ok(Work::Snapshot)));
+
+        let _ = app.press(KeyCode::Char('l'), KeyModifiers::NONE);
+        assert!(matches!(app.mode, Mode::Login));
+        assert_eq!(app.login.url, settings.api_url);
+        assert!(app.escape().is_continue());
+
+        let _ = app.press(KeyCode::Char('m'), KeyModifiers::NONE);
+        let _ = app.press(KeyCode::Char(' '), KeyModifiers::NONE);
+        assert!(matches!(work_rx.try_recv(), Ok(Work::SaveHours(ref h)) if h == &[1, 7, 13]));
     }
 
     #[test]
