@@ -425,18 +425,21 @@ pub(crate) struct Feeds {
 impl Feeds {
     pub(crate) fn fetch(urls: &MarketUrls<'_>, stop: &Stop) -> Result<Self, Error> {
         check_stop(stop)?;
-        let (rate, cs_float, buff) = thread::scope(|scope| {
-            let rate = scope.spawn(|| download(urls.rate, stop).and_then(|body| parse_rate(&body)));
-            let cs_float = scope.spawn(|| {
+        let (rate, cs_float, buff) = thread::scope(|scope| -> std::io::Result<_> {
+            let rate = thread::Builder::new().spawn_scoped(scope, || {
+                download(urls.rate, stop).and_then(|body| parse_rate(&body))
+            })?;
+            let cs_float = thread::Builder::new().spawn_scoped(scope, || {
                 download(urls.cs_float, stop)
                     .and_then(|body| parse_list(&body, FeedKind::CsFloat, stop))
-            });
-            let buff = scope.spawn(|| {
+            })?;
+            let buff = thread::Builder::new().spawn_scoped(scope, || {
                 download_buff(urls.buff, stop)
                     .and_then(|body| parse_list(&body, FeedKind::Buff, stop))
-            });
-            (rate.join(), cs_float.join(), buff.join())
-        });
+            })?;
+            Ok((rate.join(), cs_float.join(), buff.join()))
+        })
+        .map_err(|_| Error::Service)?;
         check_stop(stop)?;
         let rate = rate.map_err(|_| Error::Network)?.ok();
         let cs_float = cs_float.map_err(|_| Error::Network)?.ok();

@@ -290,6 +290,7 @@ fn record_prices(
             precio_buff: buff,
         });
     }
+    drop(feeds);
     tracker.report(Stage::CsFloat, total, total);
     tracker.report(Stage::Buff, total, total);
     tracker.report(Stage::Steam, 0, total);

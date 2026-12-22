@@ -136,10 +136,8 @@ pub(crate) fn run_loop(paths: &Paths, stop: &Stop) -> Result<(), Error> {
         let step = scheduler.step(now, jumped, files.settings.as_ref(), files.session);
         let wait = match step {
             Ok(Step::Run) => {
-                failures.note(
-                    paths,
-                    registro::run_once(paths, stop, Owner::Service, &|_| {}).map(drop),
-                );
+                let result = registro::run_once(paths, stop, Owner::Service, &|_| {});
+                failures.note(paths, result.and_then(|report| storage_result(&report)));
                 continue;
             }
             Ok(Step::Sleep(wait)) => wait,
@@ -429,11 +427,18 @@ fn report_text(report: &Report) -> Result<String, Error> {
     Ok(text)
 }
 
+fn storage_result(report: &Report) -> Result<(), Error> {
+    if report.state_saved && report.logged {
+        Ok(())
+    } else {
+        Err(Error::Storage)
+    }
+}
+
 fn report_result(report: &Report) -> Result<(), Error> {
     let outcome = &report.outcome;
     match outcome.result {
-        ResultCode::Saved | ResultCode::Partial if report.state_saved && report.logged => Ok(()),
-        ResultCode::Saved | ResultCode::Partial => Err(Error::Storage),
+        ResultCode::Saved | ResultCode::Partial => storage_result(report),
         ResultCode::Failed => Err(outcome.error.unwrap_or(Error::Service)),
         ResultCode::Expired => Err(Error::Expired),
         ResultCode::Cancelled => Err(Error::Cancelled),
@@ -461,7 +466,7 @@ mod tests {
 
     use super::{
         Clock, IDLE, Scheduler, ServiceState, Snapshot, Step, report_result, report_text, stamp,
-        status_text,
+        status_text, storage_result,
     };
     use crate::{
         config::{Error, Session, Settings},
@@ -1041,6 +1046,29 @@ mod tests {
         })
         .unwrap();
         assert!(text.ends_with("total –\nError: Error de red\n"), "{text}");
+    }
+
+    #[test]
+    fn service_reports_write_failures_without_repeating_attempt_errors() {
+        for outcome in [
+            outcome(ResultCode::Saved, None),
+            outcome(ResultCode::Failed, Some(Error::Network)),
+        ] {
+            for (state_saved, logged, expected) in [
+                (true, true, Ok(())),
+                (true, false, Err(Error::Storage)),
+                (false, true, Err(Error::Storage)),
+                (false, false, Err(Error::Storage)),
+            ] {
+                let report = Report {
+                    outcome,
+                    state_saved,
+                    logged,
+                };
+
+                assert_eq!(storage_result(&report), expected, "{report:?}");
+            }
+        }
     }
 
     #[test]

@@ -133,10 +133,10 @@ fn host() {
     let control_handle = Arc::clone(&shared);
     let registered = service_control_handler::register(NAME, move |control| match control {
         ServiceControl::Stop | ServiceControl::Shutdown => {
-            control_stop.request();
             if let Some(handle) = control_handle.get() {
                 report(handle, ScmState::StopPending, 1, STOP_HINT);
             }
+            control_stop.request();
             ServiceControlHandlerResult::NoError
         }
         ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
